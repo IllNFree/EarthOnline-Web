@@ -1,11 +1,28 @@
 <script setup>
 // ===== 模块五：沉浸式成就解锁反馈 =====
-// 右下角液态玻璃气泡：等级（稀有度）设定已取消，所有成就统一使用流光描边与同档音效。
-// 展示时长 6 秒、可点击 / 点 × 手动关闭，音效为 WebAudio 实时合成。
+// 右下角液态玻璃气泡：可点关闭、hover 暂停倒计时、点击跳转成就详情页。
 import { useAppStore } from '../stores/app.js'
+import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 
 const store = useAppStore()
+const router = useRouter()
+
+// hover 时暂停底部倒计时动画
+function onHover(e) {
+  const bar = e.currentTarget.querySelector('.ach-progress')
+  if (bar) { bar.style.animationPlayState = 'paused' }
+}
+function onLeave(e) {
+  const bar = e.currentTarget.querySelector('.ach-progress')
+  if (bar) { bar.style.animationPlayState = 'running' }
+}
+// 点击跳转成就殿堂（除关闭按钮）
+function onBodyClick(e, id) {
+  if (e.target.closest('.ach-close')) return // 点关闭不走跳转
+  store.dismissAchievement(id)
+  router.push('/achievements')
+}
 </script>
 
 <template>
@@ -17,7 +34,10 @@ const store = useAppStore()
         class="ach-toast glass glass-strong"
         :class="{ leaving: a.leaving }"
         role="status"
-        @click="store.dismissAchievement(a.id)"
+        tabindex="0"
+        @mouseenter="onHover"
+        @mouseleave="onLeave"
+        @click="onBodyClick($event, a.id)"
       >
         <div class="ach-icon"><Icon :name="a.icon || 'trophy'" :size="26" /></div>
         <div class="ach-body">

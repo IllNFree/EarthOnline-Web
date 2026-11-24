@@ -97,6 +97,12 @@ function saveEditor() {
   }
   showAdd.value = false
 }
+// Enter 快速保存（Shift+Enter 保留换行）
+function onEditorKeypress(e) {
+  if (e.key === 'Enter' && !e.shiftKey && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault(); saveEditor()
+  }
+}
 function toggleSelect(id) {
   if (selected.value.has(id)) selected.value.delete(id)
   else selected.value.add(id)
@@ -203,7 +209,7 @@ function batchExport() {
 
     <Modal :title="editor.id ? '编辑任务' : (editor.parentId ? '添加子任务' : '新建任务')" :show="showAdd" @close="showAdd = false">
       <div v-if="editor.parentId" class="muted" style="font-size:12px;margin-bottom:8px">将添加为「{{ (store.live.tasks.find((t) => t.id === editor.parentId) || {}).title }}」的子任务</div>
-      <div class="field"><label>标题</label><input v-model="editor.title" placeholder="要做点什么？" /></div>
+      <div class="field"><label>标题</label><input v-model="editor.title" placeholder="要做点什么？" @keydown="onEditorKeypress" /></div>
       <div class="field" v-if="editor.id"><label>状态</label>
         <select v-model="editor.status">
           <option value="planning">规划中</option><option value="active">进行中</option><option value="paused">搁置</option><option value="done">已完成</option>

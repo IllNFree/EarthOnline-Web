@@ -39,7 +39,7 @@ onActivated(() => store.setQuickAdd(addStickyAtViewport))
   position: fixed;
   top: env(safe-area-inset-top, 0px);
   left: 0; right: 0;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 86px);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + var(--eo-bottomnav-h, 86px));
   background: #FAF9F6;
   overflow: hidden;
 }

@@ -1,6 +1,7 @@
 <script setup>
-// 轻量 Markdown 渲染：仅渲染用户自身内容（笔记/任务备注），并做最小净化防止脚本注入。
-// v3.0.2：把正文里的 @[Type:ID] 双向链接渲染成可点 chip，点击就地打开实体预览（不跳页）。
+// ===== 轻量 Markdown 渲染 + 完整 XSS 防护 =====
+// 策略：白名单标签/属性 + URL scheme 校验 + 事件属性全剥离
+// 不用 DOMPurify（~30KB 依赖），手写 allowlist 覆盖常见攻击面
 import { computed } from 'vue'
 import { marked } from 'marked'
 import { usePreview } from '../stores/preview.js'
@@ -14,14 +15,80 @@ const props = defineProps({
 const { open } = usePreview()
 const store = useAppStore()
 
-function sanitize(html) {
-  // 仅保留基础排版标签，剥离 <script>/<style>/on* 属性与 javascript: 链接
-  return String(html)
-    .replace(/<\/?(script|style|iframe|object|embed)[^>]*>/gi, '')
-    .replace(/\son\w+\s*=\s*"[^"]*"/gi, '')
-    .replace(/\son\w+\s*=\s*'[^']*'/gi, '')
-    .replace(/javascript:/gi, '')
+// ====== XSS 白名单 ======
+const ALLOWED_TAGS = new Set([
+  'p', 'br', 'hr', 'div', 'span',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'ul', 'ol', 'li',
+  'blockquote', 'pre', 'code',
+  'strong', 'em', 'b', 'i', 'u', 'del', 's', 'strike',
+  'a', 'img',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'figure', 'figcaption'
+])
+const ALLOWED_ATTRS = {
+  a: ['href', 'title'],
+  img: ['src', 'alt', 'title', 'width', 'height'],
+  td: ['colspan', 'rowspan'],
+  th: ['colspan', 'rowspan'],
+  code: ['class'],
+  span: ['class'],
+  div: ['class']
 }
+const DISALLOWED_TAGS = new Set([
+  'script', 'style', 'iframe', 'object', 'embed', 'applet',
+  'form', 'input', 'button', 'select', 'textarea',
+  'link', 'meta', 'base', 'body', 'html', 'head',
+  'svg', 'math', 'video', 'audio', 'source'
+])
+
+// URL scheme 校验
+const ALLOWED_SCHEMES = ['http:', 'https:', 'mailto:', '/', './', '../', '#']
+function isSafeUrl(url) {
+  if (!url) return false
+  const u = String(url).trim().toLowerCase()
+  if (u.startsWith('//')) return true
+  if (u.startsWith('data:image/')) return true
+  for (const s of ALLOWED_SCHEMES) if (u.startsWith(s)) return true
+  return false
+}
+
+// 逐标签过滤
+function sanitizeTag(rawTag) {
+  const nameMatch = rawTag.match(/^<\s*\/?\s*([a-zA-Z][a-zA-Z0-9-]*)/)
+  if (!nameMatch) return ''
+  const tagName = nameMatch[1].toLowerCase()
+  const isClosing = rawTag.startsWith('</')
+
+  if (DISALLOWED_TAGS.has(tagName)) return ''
+  if (!ALLOWED_TAGS.has(tagName)) return '' // 非白名单直接剥离
+  if (isClosing) return '</' + tagName + '>'
+
+  const allowed = ALLOWED_ATTRS[tagName] || []
+  const attrRegex = /\s+([a-zA-Z_:][a-zA-Z0-9_:\-.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
+  const attrs = []
+  let m
+  while ((m = attrRegex.exec(rawTag)) !== null) {
+    const attrName = m[1].toLowerCase()
+    const attrVal = m[2] ?? m[3] ?? m[4] ?? ''
+    if (attrName.startsWith('on')) continue          // 事件属性全拒
+    if (allowed.length && !allowed.includes(attrName)) continue
+    if ((attrName === 'href' || attrName === 'src') && !isSafeUrl(attrVal)) continue
+    if (attrVal.includes('javascript:')) continue
+    if (attrVal.includes('data:text/html')) continue
+    const safeVal = attrVal.replace(/"/g, '&quot;')
+    attrs.push(safeVal ? ` ${attrName}="${safeVal}"` : ` ${attrName}`)
+  }
+  const selfClose = rawTag.endsWith('/>') ? '/' : ''
+  return '<' + tagName + attrs.join('') + selfClose + '>'
+}
+
+function sanitize(html) {
+  let clean = String(html).replace(/<!--[\s\S]*?-->/g, '') // 注释清零
+  clean = clean.replace(/<[^>]+>/g, sanitizeTag)
+  return clean
+}
+
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 }
@@ -38,7 +105,6 @@ function chipLabel(type, id) {
 const html = computed(() => {
   const raw = props.isHtml ? props.text : marked.parse(props.text || '', { breaks: true, gfm: true })
   const clean = sanitize(raw)
-  // 只替换正文里的引用语法；生成内容全部转义，不把用户输入拼进属性
   return clean.replace(/@\[([a-zA-Z]+):([^\]\s<>]+)\]/g, (_, type, id) => {
     const t = String(type).toLowerCase()
     if (!BI_LINK_TYPES[t]) return _

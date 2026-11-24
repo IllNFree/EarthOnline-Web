@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#FAF8F3" />
+  <!-- CSP：基础防护，允许内联启动屏样式和 Service Worker，禁止 object/embed/frame -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://api.steampowered.com https://*.amap.com ws:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self';" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="地球Online" />
@@ -36,9 +38,19 @@
     #eo-splash .bar i { display: block; width: 40%; height: 100%; border-radius: 99px; background: #2C2C2C; animation: eo-slide 1.1s ease-in-out infinite; }
     @keyframes eo-pulse { 0%,100% { transform: scale(1) } 50% { transform: scale(1.06) } }
     @keyframes eo-slide { 0% { margin-left: -40% } 100% { margin-left: 100% } }
+    /* a11y skip-link：默认隐藏，聚焦时显示 */
+    .eo-skip {
+      position: absolute; left: 12px; top: 12px; z-index: 1000;
+      transform: translateY(-120%);
+      background: #2C2C2C; color: #fff; padding: 8px 16px;
+      border-radius: 8px; font-size: 14px; font-weight: 600;
+      text-decoration: none; transition: transform .2s ease;
+    }
+    .eo-skip:focus { transform: translateY(0); outline: 2px solid #fff; outline-offset: 2px; }
   </style>
 </head>
 <body>
+  <a href="#eo-main" class="eo-skip">跳转到主内容</a>
   <div id="eo-splash" aria-hidden="true">
     <div class="logo" role="img" aria-label="地球Online"></div>
     <div class="name">地球Online</div>

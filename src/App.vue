@@ -17,6 +17,7 @@ import GlobalDragOverlay from './components/GlobalDragOverlay.vue'
 import HazeToast from './components/HazeToast.vue'
 import AchievementToast from './components/AchievementToast.vue'
 import UpdateBanner from './components/UpdateBanner.vue'
+import GlobalSearchPanel from './components/GlobalSearchPanel.vue'
 import { useWebDAVSync } from './composables/useWebDAVSync.js'
 import { useGlobalDropZone } from './composables/useGlobalDropZone.js'
 import { useClipboardWatcher } from './composables/useClipboardWatcher.js'
@@ -24,6 +25,7 @@ import { useNotificationService } from './composables/useNotificationService.js'
 import EntityPreviewDialog from './components/EntityPreviewDialog.vue'
 import ws from './space/spaceInstance.js'
 import { startEntityLinkBridge } from './space/core/entityRefs.js'
+import { createContextMenus } from './lib/contextMenus.js'
 import { loadDavConfig, pullBackup, mergeBackup, remoteIsNewer, mergeRemoteSpace } from './lib/webdav.js'
 
 const store = useAppStore()
@@ -195,20 +197,10 @@ function installNow() {
 }
 function dismissInstall() { store.installPrompt = null }
 
-// ---------- 全局搜索（Esc 关闭 / 结果直达路由） ----------
-let searchInputEl = null
-async function openSearch() {
-  store.toggleSearch(true)
-  await nextTick()
-  searchInputEl = document.getElementById('eo-global-search')
-  if (searchInputEl) searchInputEl.focus()
-}
+// ---------- 全局搜索面板（独立组件 GlobalSearchPanel.vue 处理聚焦 + 结果跳转）----------
+function openSearch() { store.toggleSearch(true) }
 function closeSearch() { store.toggleSearch(false) }
-function goResult(route) {
-  routerPush(route)
-  closeSearch()
-}
-const resultCount = computed(() => store.searchResults.reduce((n, g) => n + g.items.length, 0))
+function goResult(route) { routerPush(route); store.toggleSearch(false) }
 
 // 系统深浅色偏好监听：默认跟随 auto 主题（此前未初始化，mounted 里访问会抛异常）
 let mq = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
@@ -222,130 +214,12 @@ let escHandler = null
 // 红线：enableCustomContextMenu 关闭时 openContextMenu 内部直接 return 不拦截 → 原生菜单放行。
 
 // ---------- 页面级右键菜单（导航型：只列当前页面真正相关的入口） ----------
-// 每页用独立函数返回数组，避免共享对象被后续 data-ctx 追加污染。
-const ctxGo = (icon, label, path) => ({ icon, label, action: () => routerPush(path) })
-// 当前页已注册 quickAdd（新建任务/写笔记/加照片/记一笔）时直接内联执行，不跳同页
-function ctxQuickAdd(icon, label) {
-  return { icon, label, action: () => store.runQuickAdd() }
-}
-function ctxMusicMenu() {
-  let p = null
-  let st = null
-  try { p = getCanvasPlayer(); st = p.getState() } catch (e) { /* ignore */ }
-  const isPlaying = !!(st && st.playing)
-  const items = [{
-    icon: isPlaying ? 'pause' : 'play',
-    label: isPlaying ? '暂停' : '播放',
-    action: () => { try { isPlaying ? p.pause() : p.play() } catch (e) { /* ignore */ } }
-  }]
-  if (st && st.current) {
-    items.push({ icon: 'arrowleft', label: '上一首', action: () => { try { p.previous() } catch (e) { /* ignore */ } } })
-    items.push({ icon: 'arrow', label: '下一首', action: () => { try { p.next() } catch (e) { /* ignore */ } } })
-  }
-  items.push(ctxGo('home', '返回画布', '/'))
-  return items
-}
-const PAGE_MENUS = {
-  home: () => [
-    ctxGo('image', '上传照片', '/album?add=1'),
-    ctxGo('tasks', '新建任务', '/tasks?add=1'),
-    ctxGo('note', '写笔记', '/notes?add=1'),
-    ctxGo('wallet', '记一笔', '/ledger')
-  ],
-  tasks: () => [
-    ctxQuickAdd('plus', '新建任务'),
-    ctxGo('trash', '回收站', '/trash'),
-    ctxGo('chart', '数据中心', '/stats'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  notes: () => [
-    ctxQuickAdd('plus', '写笔记'),
-    ctxGo('trash', '回收站', '/trash'),
-    ctxGo('chart', '数据中心', '/stats'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  ledger: () => [
-    ctxQuickAdd('plus', '记一笔'),
-    ctxGo('chart', '数据中心', '/stats'),
-    ctxGo('tasks', '任务', '/tasks'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  album: () => [
-    ctxQuickAdd('plus', '添加照片'),
-    ctxGo('backpack', '背包', '/backpack'),
-    ctxGo('map-pin', '足迹', '/map'),
-    ctxGo('chart', '数据中心', '/stats'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  backpack: () => [
-    ctxGo('album', '相册', '/album'),
-    ctxGo('achievements', '成就殿堂', '/achievements'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  achievements: () => [
-    ctxGo('user', '个人主页', '/profile'),
-    ctxGo('chart', '数据中心', '/stats'),
-    ctxGo('backpack', '背包', '/backpack')
-  ],
-  stats: () => [
-    ctxGo('wallet', '记一笔', '/ledger'),
-    ctxGo('tasks', '任务', '/tasks'),
-    ctxGo('achievements', '成就殿堂', '/achievements')
-  ],
-  map: () => [
-    ctxGo('album', '相册', '/album'),
-    ctxGo('tasks', '任务', '/tasks'),
-    ctxGo('user', '个人主页', '/profile')
-  ],
-  profile: () => [
-    ctxGo('achievements', '成就殿堂', '/achievements'),
-    ctxGo('album', '相册', '/album'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  settings: () => [
-    ctxGo('puzzle', '插件中心', '/plugins'),
-    ctxGo('shield', '隐私政策', '/privacy'),
-    ctxGo('file', '用户协议', '/terms'),
-    ctxGo('trash', '回收站', '/trash')
-  ],
-  plugins: () => [
-    ctxGo('settings', '设置', '/settings'),
-    ctxGo('shield', '隐私政策', '/privacy'),
-    ctxGo('file', '用户协议', '/terms')
-  ],
-  steam: () => [
-    ctxGo('chart', '数据中心', '/stats'),
-    ctxGo('achievements', '成就殿堂', '/achievements'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  trash: () => [
-    ctxGo('tasks', '任务', '/tasks'),
-    ctxGo('note', '笔记', '/notes'),
-    ctxGo('settings', '设置', '/settings')
-  ],
-  privacy: () => [
-    ctxGo('settings', '设置', '/settings'),
-    ctxGo('file', '用户协议', '/terms')
-  ],
-  terms: () => [
-    ctxGo('settings', '设置', '/settings'),
-    ctxGo('shield', '隐私政策', '/privacy')
-  ],
-  ai: () => [
-    ctxGo('tasks', '任务', '/tasks'),
-    ctxGo('note', '笔记', '/notes'),
-    ctxGo('puzzle', '插件中心', '/plugins')
-  ],
-  music: ctxMusicMenu
-}
-// 未知路由（如插件内页）回退到通用生产入口
-function ctxFallback() {
-  return [
-    ctxGo('tasks', '新建任务', '/tasks?add=1'),
-    ctxGo('note', '写笔记', '/notes?add=1'),
-    ctxGo('wallet', '记一笔', '/ledger')
-  ]
-}
+// PAGE_MENUS 已抽离到 lib/contextMenus.js（纯数据 + 纯函数，避免共享对象污染）
+const _ctxGo = (icon, label, path) => ({ icon, label, action: () => routerPush(path) })
+const _ctxQuickAdd = (icon, label) => ({ icon, label, action: () => store.runQuickAdd() })
+const { PAGE_MENUS, ctxFallback } = createContextMenus({
+  ctxGo: _ctxGo, ctxQuickAdd: _ctxQuickAdd, routerPush
+})
 function buildContextItems(el) {
   const build = PAGE_MENUS[route.name] || ctxFallback
   const items = build()
@@ -500,7 +374,7 @@ onUnmounted(() => {
   </aside>
 
   <!-- 页面切换：CSS 过渡（入场 + 离场），不依赖 JS 动画库，永不出现「停在透明态」的空白页 -->
-  <div class="route-wrap">
+  <main id="eo-main" class="route-wrap" role="main" tabindex="-1">
     <router-view v-slot="{ Component, route }">
       <!-- 主页（无限画布）用 KeepAlive 缓存：切到别的页面再回来时，
            画布实例不销毁 —— 视口（缩放/平移）、选中态、滚动位置全部原样保留，
@@ -514,7 +388,7 @@ onUnmounted(() => {
         </keep-alive>
       </transition>
     </router-view>
-  </div>
+  </main>
 
   <!-- 全局新增 FAB：移动端 / 竖屏窄屏显示（触控可达）；PC 宽屏隐藏（已有快捷入口与右键菜单） -->
   <motion.button v-if="store.quickAdd && showFab && !moreOpen" class="quick-fab" :while-hover="{ y: -1, scale: 1.02 }" :while-press="{ scale: 0.94 }" :transition="{ type: 'spring', stiffness: 420, damping: 24 }" @click="store.runQuickAdd()" aria-label="新增">
@@ -534,31 +408,8 @@ onUnmounted(() => {
     </div>
   </transition>
 
-  <!-- 全局搜索面板：6 类聚合 + 直达路由 -->
-  <transition name="fade">
-    <div v-if="store.searchOpen" class="search-mask" @click.self="closeSearch">
-      <div class="search-panel glass glass-strong">
-        <div class="search-field">
-          <Icon name="search" :size="18" />
-          <input id="eo-global-search" v-model="store.searchQuery" placeholder="搜索任务 / 物品 / 收藏 / 笔记 / 足迹 / 成就" />
-          <button class="ghost-btn" @click="closeSearch"><Icon name="x" :size="16" /></button>
-        </div>
-        <div class="search-body">
-          <div v-if="!store.searchQuery.trim()" class="muted" style="text-align:center;padding:30px">输入关键词开始检索全站数据</div>
-          <template v-else>
-            <div v-for="g in store.searchResults" :key="g.type" class="search-group">
-              <div class="search-group__title"><Icon :name="g.icon" :size="14" /> {{ g.label }} · {{ g.items.length }}</div>
-              <button v-for="it in g.items" :key="it.id" class="search-item" @click="goResult(g.route)">
-                <span style="font-weight:600">{{ it.title }}</span>
-                <span class="muted" style="font-size:12px">{{ it.sub }}</span>
-              </button>
-            </div>
-            <div v-if="!resultCount" class="muted" style="text-align:center;padding:30px">没有匹配的内容</div>
-          </template>
-        </div>
-      </div>
-    </div>
-  </transition>
+  <!-- 全局搜索面板（独立组件：GlobalSearchPanel.vue）-->
+  <GlobalSearchPanel @close="closeSearch" @go="goResult" />
 
   <!-- 手机端「更多」抽屉：搜索 + 全部次级页面，保证竖屏下无死角可达 -->
   <transition name="fade">
