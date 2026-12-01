@@ -68,8 +68,18 @@ const dayWeek = computed(() => {
   const p = selectedDay.value.split('-').map(Number)
   return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(p[0], p[1] - 1, p[2]).getDay()]
 })
+// v3.1.0 第⑥项：日历聚合开关（默认仅任务+待办，其余设置里可开；存 localStorage）
+const CAL_SECTION_KEY = 'eo:calendar-sections'
+const calSections = reactive((() => {
+  const def = { tasks: true, todos: true, notes: false, ledger: false, photos: false, locations: false }
+  try { return { ...def, ...JSON.parse(localStorage.getItem(CAL_SECTION_KEY) || '{}') } } catch (e) { return def }
+})())
+function toggleCalSection(k) {
+  calSections[k] = !calSections[k]
+  try { localStorage.setItem(CAL_SECTION_KEY, JSON.stringify(calSections)) } catch (e) {}
+}
 const dayData = computed(() => {
-  if (!selectedDay.value) return { key: '', tasks: [], recs: [] }
+  if (!selectedDay.value) return { key: '', tasks: [], recs: [], notes: [], photos: [], locations: [] }
   const key = selectedDay.value
   // 全部走安全取值：面板内任何一次抛错都会中断整棵画布子树渲染（连带拖拽 / 连线失效）
   const allTasks = store.data.tasks || []
@@ -78,7 +88,10 @@ const dayData = computed(() => {
     .sort((a, b) => ((a.dueTime || '99:99') < (b.dueTime || '99:99') ? -1 : 1))
   const recs = ((store.data.ledger && store.data.ledger.records) || [])
     .filter((r) => !r.deletedAt && (r.date || '').slice(0, 10) === key)
-  return { key, tasks, recs }
+  const notes = (store.data.memos || []).filter((m) => !m.deletedAt && ((m.date || m.createdAt || '')).slice(0, 10) === key)
+  const photos = (store.data.photos || []).filter((p) => !p.deletedAt && (p.createdAt || '').slice(0, 10) === key)
+  const locations = (store.data.locations || []).filter((l) => !l.deletedAt && (l.date || '').slice(0, 10) === key)
+  return { key, tasks, recs, notes, photos, locations }
 })
 // 当日议程按类型分流：任务 / Todo 用不同标记展示（v3.1.0 读 taskKind）
 const dayTasks = computed(() => dayData.value.tasks.filter((t) => (t.taskKind || 'task') !== 'todo'))
@@ -583,7 +596,7 @@ const calCells = computed(() => {
     const key = fmtKey(d)
     const items = calAgg.value[key] || []
     const cats = []
-    items.forEach((t) => { const c = t.category || 'task'; if (!cats.includes(c)) cats.push(c) })
+    items.forEach((t) => (t.tags || (t.category ? [t.category] : [])).forEach((c) => { if (!cats.includes(c)) cats.push(c) }))
     out.push({
       key,
       dom: d.getDate(),
@@ -591,7 +604,7 @@ const calCells = computed(() => {
       isToday: key === todayKey.value,
       isSel: key === selectedDay.value,
       cats: cats.slice(0, 3),
-      items: items.slice(0, calView.value === 'week' ? 3 : 0).map((t) => ({ id: t.id, title: t.title || '(无标题)', category: t.category || 'task', done: t.status === 'done' }))
+      items: items.slice(0, calView.value === 'week' ? 3 : 0).map((t) => ({ id: t.id, title: t.title || '(无标题)', tag: (t.tags || [])[0] || t.category || 'task', done: t.status === 'done' }))
     })
   }
   return out
@@ -604,6 +617,7 @@ function onPickDay(key) {
     const p = key.split('-').map(Number)
     if (p[0] !== calYear.value || p[1] - 1 !== calMonth.value) calCursor.value = new Date(p[0], p[1] - 1, 1)
   }
+  openDaySheet()
 }
 // ---------- 3.0 任务拖拽改期（拖到日历某天即改 dueDate） ----------
 // 用 pointer 实现而非 HTML5 DnD：移动端 PWA 触屏同样可用，且不会与画布拖拽/长按冲突。
@@ -653,6 +667,25 @@ function gotoToday() {
 const showAgenda = computed(() => sizeClass.value === 'sz-lg' && !isShort.value)
 
 // 加任务浮层（浮层、不跳转）
+// v3.1.0：当日聚合面板（点任意日期弹出）
+const daySheet = reactive({ open: false, newTitle: '', newType: 'note' })
+function openDaySheet() { daySheet.open = true; daySheet.newTitle = '' }
+function quickAddToDay() {
+  const title = String(daySheet.newTitle || '').trim()
+  if (!title) { store.showToast('请输入内容'); return }
+  const date = selectedDay.value || todayStr()
+  if (daySheet.newType === 'note') {
+    store.addMemo({ title, markdown: '', tags: [], date })
+    store.showToast('已记录到笔记（当天）')
+  } else {
+    const amount = Number(title.replace(/[^\d.]/g, '')) || 0
+    if (!amount) { store.showToast('账目格式：如「午餐 30」'); return }
+    store.addLedgerRecord({ type: 'expense', amount, category: title.replace(/[\d.]/g, '').trim() || '其他', tags: [], note: '', date })
+    store.showToast('已记账（当天）')
+  }
+  daySheet.newTitle = ''
+}
+
 const taskSheet = reactive({ open: false, title: '', date: '', time: '' })
 function openTaskSheet() {
   taskSheet.title = ''
@@ -1273,7 +1306,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
                 <span v-if="calView === 'week' && c.items.length" class="cal-items">
                   <i v-for="it in c.items" :key="it.id" :class="{ done: it.done }"
                     @pointerdown.stop="startTaskDrag($event, it)"
-                    :style="{ boxShadow: 'inset 2px 0 0 ' + colorOf(calCatMap, it.category) }">{{ it.title }}</i>
+                    :style="{ boxShadow: 'inset 2px 0 0 ' + colorOf(calCatMap, it.tag) }">{{ it.title }}</i>
                 </span>
                 <span v-else-if="c.cats.length" class="cal-dots">
                   <i v-for="cat in c.cats" :key="cat" :style="{ background: colorOf(calCatMap, cat) }"></i>
@@ -1537,6 +1570,33 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 
     <!-- ===== 画布内浮层（Teleport 到 body，避免被画布 transform 缩放） ===== -->
     <Teleport to="body">
+      <!-- v3.1.0 当日聚合面板：点日历日期弹出 -->
+      <GlassBottomSheet :show="daySheet.open" :title="selectedDay + ' · 当日动态'" @close="daySheet.open = false">
+        <div class="day-sec-l">设置显示内容</div>
+        <div class="row wrap" style="gap:6px;margin-bottom:10px">
+          <button v-for="(on, k) in calSections" :key="k" class="chip" :class="{ 'is-on': on }" @click="toggleCalSection(k)">
+            {{ ({ tasks: '任务', todos: '待办', notes: '笔记', ledger: '账目', photos: '照片', locations: '足迹' })[k] }}
+          </button>
+        </div>
+        <div class="day-sheet-list">
+          <template v-if="calSections.tasks || calSections.todos">
+            <div v-for="t in dayData.tasks.filter((t) => (calSections.tasks && (t.taskKind || 'task') !== 'todo') || (calSections.todos && t.taskKind === 'todo'))" :key="t.id" class="day-sheet-row">
+              <span class="chip">{{ t.taskKind === 'todo' ? '待办' : '任务' }}</span><span>{{ t.title }}</span><span class="muted">{{ t.dueTime || '全天' }}</span>
+            </div>
+          </template>
+          <div v-if="calSections.notes" v-for="m in dayData.notes" :key="m.id" class="day-sheet-row"><span class="chip">笔记</span><span>{{ m.title }}</span></div>
+          <div v-if="calSections.ledger" v-for="r in dayData.recs" :key="r.id" class="day-sheet-row"><span class="chip">账目</span><span>{{ (r.tags || []).join(' ') || r.category || '收支' }}</span><span class="muted">{{ r.amount }}</span></div>
+          <div v-if="calSections.photos" v-for="p in dayData.photos" :key="p.id" class="day-sheet-row"><span class="chip">照片</span><span>{{ p.name }}</span></div>
+          <div v-if="calSections.locations" v-for="l in dayData.locations" :key="l.id" class="day-sheet-row"><span class="chip">足迹</span><span>{{ l.name }}</span></div>
+          <div v-if="!dayData.tasks.length && !dayData.notes.length && !dayData.recs.length && !dayData.photos.length && !dayData.locations.length" class="epd-empty">这一天还没有记录</div>
+        </div>
+        <div class="row" style="gap:6px;margin-top:10px">
+          <select v-model="daySheet.newType" class="chip"><option value="note">笔记</option><option value="ledger">账目（如「午餐 30」）</option></select>
+          <input v-model="daySheet.newTitle" style="flex:1" placeholder="快速记录…" @keydown.enter.prevent="quickAddToDay" />
+          <button class="btn sm" @click="quickAddToDay">添加</button>
+        </div>
+      </GlassBottomSheet>
+
       <!-- 笔记编辑器 -->
       <GlassBottomSheet :show="memoSheet.open" :title="memoSheet.id ? '编辑笔记' : '新建笔记'" @close="memoSheet.open = false">
         <div class="field">
@@ -2453,6 +2513,12 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .pn-col-list .pn-col-row:nth-child(even) .pn-col-cover { background: linear-gradient(150deg, #C7B49F, #9E876F); }
 .pn-col-list .pn-col-row:nth-child(3n) .pn-col-cover { background: linear-gradient(150deg, #B7A7BE, #8B7A99); }
 .pn-col-star { position: absolute; right: -2px; top: -3px; width: clamp(9px, 3cqw, 12px); height: auto; fill: #E8B25F; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .22)); }
+
+/* v3.1.0 当日聚合面板 */
+.day-sec-l { font-size: 12px; font-weight: 700; color: var(--eo-ink-soft); margin-bottom: 6px; }
+.day-sheet-list { max-height: 40vh; overflow: auto; }
+.day-sheet-row { display: flex; align-items: center; gap: 8px; padding: 7px 2px; border-bottom: 1px solid var(--eo-glass-border); font-size: 13px; }
+.day-sheet-row .muted { margin-left: auto; }
 
 /* v3.1.0 收藏封面墙：网格布局，hover 沿用画布 --eo-lift 动效规格 */
 .pn-col-list.pn-col-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; align-content: start; }

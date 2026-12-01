@@ -968,6 +968,7 @@ export function sanitizeState(raw) {
       tags: parseTagsInput(m.tags),
       cover: str(m.cover, 200000),
       linkUrl: str(m.linkUrl, 1000),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(m.date || '') ? m.date : null,
       createdAt: str(m.createdAt, 30) || todayStr(),
       updatedAt: str(m.updatedAt, 30) || todayStr(),
       deletedAt: m.deletedAt || null

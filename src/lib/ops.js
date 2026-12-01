@@ -97,6 +97,8 @@ export function addMemo(state, data) {
     // v3.1.0：封面 + 外链（与收藏 url 并存时 linkUrl 优先）
     cover: String(data.cover || ''),
     linkUrl: String(data.linkUrl || ''),
+    // v3.1.0：日历快速新建可挂到指定日期（默认创建日）
+    date: /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? data.date : todayStr(),
     createdAt: todayStr(), updatedAt: todayStr()
   }
   state.memos.push(memo)
@@ -114,6 +116,7 @@ export function updateMemo(state, id, patch) {
   if (patch.tags !== undefined) m.tags = parseTagsInput(patch.tags)
   if (patch.cover !== undefined) m.cover = String(patch.cover || '')
   if (patch.linkUrl !== undefined) m.linkUrl = String(patch.linkUrl || '')
+  if (patch.date !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(patch.date)) m.date = patch.date
   m.updatedAt = todayStr()
   syncInlineBiLinks(state, 'memo', m.id, m.markdown)
   syncAchievements(state)
