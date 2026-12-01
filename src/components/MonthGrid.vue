@@ -4,7 +4,7 @@
 // 自适应：格子尺寸完全由容器决定（CSS Grid + 弹性字号）；任务名任何尺寸常显（2026-11-03 用户指定）。
 // 2026-11-03 增强：①事件分类色条（同分类全站同色，见 calColors.js）；②今日高亮环；③周视图切换。
 import { computed } from 'vue'
-import { buildCatColorMap, colorOf } from '../lib/calColors.js'
+import { buildCatColorMap, colorOf, tagsOf } from '../lib/calColors.js'
 
 const props = defineProps({
   // 锚点日期：月视图取 year/month，周视图取所在周
@@ -28,20 +28,21 @@ const todayKey = computed(() => {
   return keyOf(n.getFullYear(), n.getMonth(), n.getDate())
 })
 
-// 分类 → 颜色映射（全站一致）
+// 标签 → 颜色映射（全站一致）
 const catMap = computed(() => buildCatColorMap(props.tasks))
-const colorOfCat = (cat) => colorOf(catMap.value, cat)
+const colorOfCat = (tag) => colorOf(catMap.value, tag)
 
-// 按日期聚合：分类色条 + 任务名（带完成态）
+// 按日期聚合：标签色条 + 任务名（带完成态）。v3.1.0：色条按 tags[]，旧档回退 category
 const agg = computed(() => {
   const map = {}
   ;(props.tasks || []).forEach((t) => {
     if (!t || !t.dueDate) return
     const k = t.dueDate.length > 10 ? t.dueDate.slice(0, 10) : t.dueDate
     const o = map[k] || (map[k] = { items: [], cats: [], catSet: new Set() })
-    const cat = t.category || 'task'
-    o.items.push({ title: t.title || '(无标题)', category: cat, done: t.status === 'done' })
-    if (!o.catSet.has(cat)) { o.catSet.add(cat); o.cats.push(cat) }
+    const tags = tagsOf(t)
+    const label = tags[0] || 'task'
+    o.items.push({ title: t.title || '(无标题)', tags, done: t.status === 'done' })
+    tags.forEach((tag) => { if (!o.catSet.has(tag)) { o.catSet.add(tag); o.cats.push(tag) } })
   })
   Object.values(map).forEach((o) => { o.catSet = undefined; o.cats = o.cats.slice(0, 4) })
   return map

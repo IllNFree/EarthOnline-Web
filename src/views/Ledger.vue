@@ -4,7 +4,7 @@ import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
-import { todayStr } from '../lib/model.js'
+import { todayStr, parseTagsInput } from '../lib/model.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -17,7 +17,9 @@ const store = useAppStore()
 const dialog = useDialogStore()
 const route = useRoute()
 const showAdd = ref(false)
-const form = ref({ type: 'expense', amount: '', category: '', note: '', date: '' })
+const form = ref({ type: 'expense', amount: '', category: '', tags: '', note: '', date: '' })
+// v3.1.0：账本记录按标签聚合；旧档无 tags 时回退 category
+const recTags = (r) => (Array.isArray(r && r.tags) && r.tags.length) ? r.tags : (r && r.category ? [r.category] : [])
 const editingId = ref('')
 const amountInput = ref(null)
 // 主页速览「记一笔」直达：自动弹开记账窗口并聚焦金额输入框
@@ -46,7 +48,7 @@ const kw = ref('')
 const shownRecords = computed(() => {
   const q = kw.value.trim().toLowerCase()
   if (!q) return monthRecords.value
-  return monthRecords.value.filter((r) => (r.category || '').toLowerCase().includes(q) || (r.note || '').toLowerCase().includes(q))
+  return monthRecords.value.filter((r) => recTags(r).join(' ').toLowerCase().includes(q) || (r.note || '').toLowerCase().includes(q))
 })
 const summary = computed(() => {
   let income = 0, expense = 0
@@ -54,12 +56,14 @@ const summary = computed(() => {
   return { income, expense, balance: income - expense }
 })
 const byCategoryType = ref('expense') // 环形图切换：支出 / 收入
+// v3.1.0：按标签聚合（旧档回退 category）；多标签记录按其标签分别计入
 const byCategory = computed(() => {
   const m = {}
   monthRecords.value.forEach((r) => {
     if (r.type !== byCategoryType.value) return
-    if (!m[r.category]) m[r.category] = 0
-    m[r.category] += r.amount
+    const tags = recTags(r)
+    if (!tags.length) return
+    tags.forEach((tag) => { if (!m[tag]) m[tag] = 0; m[tag] += r.amount / tags.length })
   })
   return Object.entries(m).map(([name, v]) => ({ name, v })).sort((a, b) => b.v - a.v)
 })
@@ -73,8 +77,8 @@ function catIndexOf(name) {
   return h % PALETTE.length
 }
 function catColorOf(name) { return catColor(catIndexOf(name)) }
-// 账单列表按分类取色（确定性）
-const rowColor = (r) => catColorOf(r.category)
+// 账单列表按标签取色（确定性）
+const rowColor = (r) => catColorOf(recTags(r)[0] || '')
 // 环形图
 const donut = computed(() => {
   const total = byCategory.value.reduce((s, c) => s + c.v, 0) || 1
@@ -119,13 +123,13 @@ function addCat() {
 
 function openAdd() {
   editingId.value = ''
-  form.value = { type: 'expense', amount: '', category: '', note: '', date: '' }
+  form.value = { type: 'expense', amount: '', category: '', tags: '', note: '', date: '' }
   showAdd.value = true
 }
 // 编辑已有记录：复用「记一笔」浮层，保存时走 updateLedgerRecord
 function editRec(r) {
   editingId.value = r.id
-  form.value = { type: r.type, amount: String(r.amount), category: r.category || '', note: r.note || '', date: r.date || '' }
+  form.value = { type: r.type, amount: String(r.amount), category: r.category || '', tags: (r.tags || []).join(' '), note: r.note || '', date: r.date || '' }
   showAdd.value = true
 }
 function setType(t) {
@@ -133,9 +137,11 @@ function setType(t) {
   if (!cats.value.some((c) => c.name === form.value.category)) form.value.category = ''
 }
 function save() {
+  const tags = parseTagsInput(form.value.tags)
+  const payload = { ...form.value, tags, category: tags[0] || form.value.category || '其他', amount: Number(form.value.amount) }
   const r = editingId.value
-    ? store.updateLedgerRecord(editingId.value, { ...form.value, amount: Number(form.value.amount) })
-    : store.addLedgerRecord({ ...form.value, amount: Number(form.value.amount) })
+    ? store.updateLedgerRecord(editingId.value, payload)
+    : store.addLedgerRecord(payload)
   if (!r.ok) return store.showToast(r.error)
   store.showToast(editingId.value ? '已保存修改' : '已记账')
   showAdd.value = false
@@ -200,6 +206,7 @@ function importLedger(e) {
           type: raw.type === 'income' ? 'income' : 'expense',
           amount: Math.min(99999999, amount),
           category: String(raw.category || '其他'),
+          tags: parseTagsInput(raw.tags),
           note: String(raw.note || ''),
           date: /^\d{4}-\d{2}-\d{2}$/.test(raw.date || '') ? raw.date : todayStr(),
           createdAt: String(raw.createdAt || todayStr())
@@ -231,7 +238,7 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
 
 <template>
   <div class="page wide">
-    <PageHeader title="记账" v-model:query="kw" placeholder="搜索分类 / 备注…"
+    <PageHeader title="记账" v-model:query="kw" placeholder="搜索标签 / 备注…"
       :subtitle="monthTitle">
       <template #actions>
         <button class="ghost-btn-soft" @click="catMgr = true"><Icon name="tag" :size="16" /> 分类管理</button>
@@ -307,7 +314,10 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
           <Icon :name="r.type === 'income' ? 'coins' : 'wallet'" :size="20" />
         </span>
         <div style="flex:1;min-width:0">
-          <div style="font-weight:600;font-size:14px">{{ r.category }}<span v-if="r.note" class="muted" style="font-weight:400;font-size:12px"> · {{ r.note }}</span></div>
+          <div style="font-weight:600;font-size:14px">
+            <span v-for="tag in recTags(r)" :key="tag" class="chip" style="margin-right:4px">{{ tag }}</span>
+            <span v-if="r.note" class="muted" style="font-weight:400;font-size:12px"> · {{ r.note }}</span>
+          </div>
           <div class="muted" style="font-size:12px">{{ fmtDay(r.date) }}</div>
         </div>
         <span class="led-amt" :style="r.type === 'income' ? 'color:#7E9A7E' : 'color:#A97C72'">
@@ -332,15 +342,12 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
         <button class="btn ghost" :style="form.type === 'income' ? 'background:var(--eo-primary);color:#fff' : ''" @click="setType('income')">收入</button>
       </div>
       <div class="field"><label>金额</label><input ref="amountInput" type="number" min="0" step="0.01" v-model="form.amount" placeholder="0.00" /></div>
-      <div class="field"><label>分类</label>
-        <div class="row wrap" style="gap:6px">
-          <button v-for="c in cats" :key="c.name" class="chip" :style="form.category === c.name ? 'background:var(--eo-primary);color:#fff' : ''" @click="form.category = c.name">
+      <div class="field"><label>标签（空格或逗号分隔）</label>
+        <input v-model="form.tags" placeholder="如：餐饮 日常" />
+        <div class="row wrap" style="gap:6px;margin-top:8px">
+          <button v-for="c in cats" :key="c.name" class="chip" @click="form.tags = ((form.tags || '').trim() + ' ' + c.name).trim()">
             <Icon :name="c.icon || 'tag'" :size="12" /> {{ c.name }}
           </button>
-        </div>
-        <div class="row" style="gap:6px;margin-top:8px">
-          <input v-model="newCat" placeholder="自定义分类…" style="flex:1" @keyup.enter="addCat" />
-          <button class="chip" style="flex:none" @click="addCat"><Icon name="plus" :size="12" /> 添加</button>
         </div>
       </div>
       <div class="field"><label>日期</label><input type="date" v-model="form.date" /></div>

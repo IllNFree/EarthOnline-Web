@@ -45,7 +45,7 @@ export function useToolExecutor() {
         const r = store.addTask({
           title: p.title || p.note || '新任务',
           note: p.note || '',
-          category: ['main', 'side', 'todo'].includes(p.category) ? p.category : 'side',
+          taskKind: p.category === 'todo' ? 'todo' : 'task',
           dueDate: p.dueDate || null
         })
         if (r.ok) dropNode('task', r.task.id, 'green')

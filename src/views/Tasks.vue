@@ -3,7 +3,7 @@ import { ref, computed, provide, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
-import { TASK_CATEGORY, TASK_STATUS } from '../lib/model.js'
+import { TASK_KIND, TASK_STATUS } from '../lib/model.js'
 import { BI_LINK_TYPES } from '../lib/bilink.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -31,6 +31,19 @@ const showAdd = ref(false)
 const batchMode = ref(false)
 const selected = ref(new Set())
 const kw = ref('')
+const filterTag = ref('')
+// v3.1.0：全库标签候选（任务页按标签筛选）
+const allTags = computed(() => {
+  const set = new Set()
+  store.live.tasks.forEach((t) => (t.tags || []).forEach((tag) => set.add(tag)))
+  return Array.from(set).sort()
+})
+function taskMatch(t) {
+  const q = kw.value.trim().toLowerCase()
+  if (q && !((t.title || '').toLowerCase().includes(q) || (t.tags || []).join(' ').toLowerCase().includes(q))) return false
+  if (filterTag.value && !(t.tags || []).includes(filterTag.value)) return false
+  return true
+}
 // 模块三：关联内容弹窗（双向绑定 + 画布语义连线）
 const relShow = ref(false)
 const relType = ref('task')
@@ -38,40 +51,33 @@ const relId = ref(null)
 function openRel(type, id) { relType.value = type; relId.value = id; relShow.value = true }
 const relatedForEditor = computed(() => (editor.value.id ? store.relatedEntitiesFor('task', editor.value.id) : []))
 const relatedLedgerForEditor = computed(() => relatedForEditor.value.filter((r) => r.type === 'ledger'))
-function taskMatch(t) {
-  const q = kw.value.trim().toLowerCase()
-  if (!q) return true
-  return (t.title || '').toLowerCase().includes(q) || (t.tags || []).join(' ').toLowerCase().includes(q)
-}
-
 // 编辑器：id=null 新建；携带 parentId 表示"给某任务添加子任务"
-// 新建时取消「类型」「进度」设置：分类随当前 Tab 自动决定，进度从 0 开始（需求 #17）
-const editor = ref({ id: null, parentId: null, title: '', category: 'side', status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '' })
+// v3.1.0：类型随 Tab 自动决定（taskKind），进度从 0 开始
+const editor = ref({ id: null, parentId: null, title: '', taskKind: 'task', status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '' })
 provide('taskEditor', openEditor)
 function openEditor(task, parentId) {
   if (task) {
-    editor.value = { id: task.id, parentId: task.parentId, title: task.title, category: task.category, status: task.status, progress: task.progress, note: task.note, dueDate: task.dueDate || '', dueTime: task.dueTime || '', tags: (task.tags || []).join(' ') }
+    editor.value = { id: task.id, parentId: task.parentId, title: task.title, taskKind: task.taskKind || 'task', status: task.status, progress: task.progress, note: task.note, dueDate: task.dueDate || '', dueTime: task.dueTime || '', tags: (task.tags || []).join(' ') }
   } else {
-    editor.value = { id: null, parentId: parentId || null, title: '', category: (parentId ? 'side' : (tab.value === 'todo' ? 'todo' : 'side')), status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '' }
+    editor.value = { id: null, parentId: parentId || null, title: '', taskKind: (tab.value === 'todo' ? 'todo' : 'task'), status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '' }
   }
   showAdd.value = true
 }
 
-const dailyTasks = computed(() => store.live.tasks.filter((t) => t.category !== 'todo' && !t.parentId))
-const todoTasks = computed(() => store.live.tasks.filter((t) => t.category === 'todo'))
+const dailyTasks = computed(() => store.live.tasks.filter((t) => t.taskKind !== 'todo' && !t.parentId))
+const todoTasks = computed(() => store.live.tasks.filter((t) => t.taskKind === 'todo'))
 // 孤儿任务（父已删但自身在）：当根渲染，避免消失
 const orphans = computed(() => {
   const ids = new Set(store.live.tasks.map((t) => t.id))
-  return store.live.tasks.filter((t) => t.parentId && !ids.has(t.parentId) && t.category !== 'todo')
+  return store.live.tasks.filter((t) => t.parentId && !ids.has(t.parentId) && t.taskKind !== 'todo')
 })
 const roots = computed(() => dailyTasks.value.concat(orphans.value))
 function visibleRoots() { return (hideDone.value ? roots.value.filter((t) => t.status !== 'done') : roots.value).filter(taskMatch) }
 function visibleTodo() { return (hideDone.value ? todoTasks.value.filter((t) => t.status !== 'done') : todoTasks.value).filter(taskMatch) }
-function catLabel(c) { return (TASK_CATEGORY[c] || {}).label || c }
 function statusLabel(s) { return (TASK_STATUS[s] || {}).label || s }
 
 // 可选父任务：排除自身（防环）
-const parentOptions = computed(() => store.live.tasks.filter((t) => t.id !== editor.value.id && t.category !== 'todo'))
+const parentOptions = computed(() => store.live.tasks.filter((t) => t.id !== editor.value.id && t.taskKind !== 'todo'))
 
 // 截止日期时间：原生 datetime-local（鼠标友好），底层仍拆存 dueDate + dueTime
 const dueLocal = computed({
@@ -88,10 +94,10 @@ function saveEditor() {
   const f = editor.value
   if (!String(f.title || '').trim()) { store.showToast('标题不能为空'); return }
   if (f.id) {
-    store.updateTask(f.id, { title: f.title, status: f.status, note: f.note, dueDate: f.dueDate || null, dueTime: f.dueTime || null, parentId: f.parentId || null, tags: f.tags })
+    store.updateTask(f.id, { title: f.title, status: f.status, note: f.note, dueDate: f.dueDate || null, dueTime: f.dueTime || null, parentId: f.parentId || null, taskKind: f.taskKind, tags: f.tags })
     store.showToast('已保存修改')
   } else {
-    const r = store.addTask({ title: f.title, category: f.category, status: f.status, note: f.note, dueDate: f.dueDate, dueTime: f.dueTime, parentId: f.parentId || null, tags: f.tags })
+    const r = store.addTask({ title: f.title, taskKind: f.taskKind, status: f.status, note: f.note, dueDate: f.dueDate, dueTime: f.dueTime, parentId: f.parentId || null, tags: f.tags })
     if (!r.ok) { store.showToast(r.error); return }
     store.showToast(f.parentId ? '已添加子任务' : '已创建任务')
   }
@@ -145,6 +151,10 @@ function batchExport() {
           <button :class="{ 'is-on': tab === 'daily' }" @click="tab = 'daily'">日常</button>
           <button :class="{ 'is-on': tab === 'todo' }" @click="tab = 'todo'">Todo</button>
         </div>
+        <select v-model="filterTag" class="chip" title="按标签筛选">
+          <option value="">全部标签</option>
+          <option v-for="tag in allTags" :key="tag" :value="tag">{{ tag }}</option>
+        </select>
         <button class="chip" :class="{ 'is-on': hideDone }" @click="hideDone = !hideDone">
           <Icon name="checklist" :size="14" /> 隐藏已完成
         </button>
@@ -160,18 +170,18 @@ function batchExport() {
         <TaskNode v-for="t in visibleRoots()" :key="t.id" :task="t" :depth="0" />
       </template>
       <template v-else>
-        <div v-for="t in store.live.tasks.filter((x) => x.category !== 'todo' && taskMatch(x))" :key="t.id" class="glass list-item" @click="toggleSelect(t.id)">
+        <div v-for="t in store.live.tasks.filter((x) => x.taskKind !== 'todo' && taskMatch(x))" :key="t.id" class="glass list-item" @click="toggleSelect(t.id)">
           <input type="checkbox" :checked="selected.has(t.id)" @click.stop="toggleSelect(t.id)" />
           <div style="flex:1;min-width:0">
             <div style="font-weight:600">{{ t.title }}</div>
             <div class="row" style="gap:6px;margin-top:4px">
-              <span class="chip" :class="t.category">{{ catLabel(t.category) }}</span>
+              <span v-for="tag in (t.tags || [])" :key="tag" class="chip">{{ tag }}</span>
               <span class="chip" :class="t.status">{{ statusLabel(t.status) }}</span>
             </div>
           </div>
         </div>
       </template>
-      <EmptyState v-if="!store.live.tasks.some((t) => t.category !== 'todo')" icon="sprout" title="还没有日常任务" subtitle="从一个目标开始，人生游戏正式开局。">
+      <EmptyState v-if="!store.live.tasks.some((t) => t.taskKind !== 'todo')" icon="sprout" title="还没有日常任务" subtitle="从一个目标开始，人生游戏正式开局。">
         <button class="btn" @click="openEditor(null, null)"><Icon name="plus" :size="16" /> 添加你的第一个任务</button>
       </EmptyState>
     </div>
@@ -210,6 +220,12 @@ function batchExport() {
     <Modal :title="editor.id ? '编辑任务' : (editor.parentId ? '添加子任务' : '新建任务')" :show="showAdd" @close="showAdd = false">
       <div v-if="editor.parentId" class="muted" style="font-size:12px;margin-bottom:8px">将添加为「{{ (store.live.tasks.find((t) => t.id === editor.parentId) || {}).title }}」的子任务</div>
       <div class="field"><label>标题</label><input v-model="editor.title" placeholder="要做点什么？" @keydown="onEditorKeypress" /></div>
+      <div class="field"><label>类型</label>
+        <select v-model="editor.taskKind">
+          <option value="task">任务（日常）</option>
+          <option value="todo">待办（Todo）</option>
+        </select>
+      </div>
       <div class="field" v-if="editor.id"><label>状态</label>
         <select v-model="editor.status">
           <option value="planning">规划中</option><option value="active">进行中</option><option value="paused">搁置</option><option value="done">已完成</option>

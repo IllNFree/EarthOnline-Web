@@ -29,13 +29,13 @@ export function searchAll(state, query) {
   }
 
   push('task', liveList(state, 'tasks').filter((t) => hit(t, ['title', 'note'], q))
-    .map((t) => ({ id: t.id, title: t.title, sub: t.note ? String(t.note).slice(0, 40) : t.category })))
+    .map((t) => ({ id: t.id, title: t.title, sub: t.note ? String(t.note).slice(0, 40) : ((t.tags || []).join(' ') || '任务') })))
 
   push('item', liveList(state, 'items').filter((i) => hit(i, ['name', 'description'], q))
-    .map((i) => ({ id: i.id, title: i.name, sub: i.category || i.type })))
+    .map((i) => ({ id: i.id, title: i.name, sub: (i.tags || []).join(' ') || i.type })))
 
   push('collection', liveList(state, 'collections').filter((c) => hit(c, ['title', 'content'], q))
-    .map((c) => ({ id: c.id, title: c.title, sub: c.category || '收藏' })))
+    .map((c) => ({ id: c.id, title: c.title, sub: (c.tags || []).join(' ') || '收藏' })))
 
   push('memo', liveList(state, 'memos').filter((m) => hit(m, ['title', 'markdown'], q))
     .map((m) => ({ id: m.id, title: m.title, sub: String(m.markdown || '').slice(0, 40) })))

@@ -11,6 +11,7 @@ import { chat } from '../lib/ai.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ReportRenderer from '../components/ReportRenderer.vue'
+import EmptyState from '../components/EmptyState.vue'
 
 const store = useAppStore()
 const p2 = (n) => String(n).padStart(2, '0')
@@ -24,6 +25,20 @@ const overview = computed(() => ([
   { icon: 'map-pin', label: '足迹', value: store.live.locations.length, sub: '个地点' },
   { icon: 'trophy', label: '成就', value: store.data.achievements.length, sub: '项已解锁' }
 ]))
+
+// v3.1.0：标签分布（全库统一按 tags[] 聚合，旧档回退 category）
+const tagDistribution = computed(() => {
+  const m = {}
+  const bump = (rec) => {
+    const tags = (Array.isArray(rec && rec.tags) && rec.tags.length) ? rec.tags : (rec && rec.category ? [rec.category] : [])
+    tags.forEach((tag) => { if (tag) m[tag] = (m[tag] || 0) + 1 })
+  }
+  ;['tasks', 'memos', 'items', 'collections', 'photos'].forEach((key) => store.live[key].forEach(bump))
+  ;((store.data.ledger && store.data.ledger.records) || []).forEach(bump)
+  const list = Object.entries(m).map(([tag, n]) => ({ tag, n })).sort((a, b) => b.n - a.n).slice(0, 12)
+  const max = Math.max(1, ...list.map((x) => x.n))
+  return { list, max }
+})
 
 // ================= 周期报告：日报 / 周报 / 月报 / 年报 =================
 const period = ref('daily')
@@ -203,6 +218,19 @@ function clearAi() { aiReport.value = null; aiError.value = '' }
         <div class="muted" style="font-size:11px">{{ o.sub }}</div>
       </div>
     </div>
+
+    <!-- v3.1.0 标签分布：全库统一分类概念 -->
+    <div class="section-title">标签分布</div>
+    <div class="glass card" v-if="tagDistribution.list.length" style="padding:14px">
+      <div v-for="t in tagDistribution.list" :key="t.tag" class="row" style="gap:10px;margin-bottom:7px">
+        <span style="min-width:80px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.tag }}</span>
+        <span style="flex:1;height:8px;border-radius:999px;background:var(--eo-chip);overflow:hidden">
+          <i style="display:block;height:100%;background:var(--eo-primary-deep);border-radius:999px" :style="{ width: (t.n / tagDistribution.max * 100) + '%' }"></i>
+        </span>
+        <span class="muted" style="font-size:12px;min-width:24px;text-align:right">{{ t.n }}</span>
+      </div>
+    </div>
+    <EmptyState v-else icon="tag" title="还没有标签" subtitle="给任务、笔记、收藏等打上标签，这里会显示全库分布" />
 
     <!-- 周期报告：日报 / 周报 / 月报 / 年报（AI 统一生成 + 本地聚合兜底） -->
     <div class="section-title">周期报告</div>

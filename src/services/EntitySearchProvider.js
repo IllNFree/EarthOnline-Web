@@ -30,13 +30,14 @@ export function searchEntities(state, query, filterTypes) {
   const push = (type, list) => {
     if (!types.includes(type)) return
     list.forEach((rec) => {
+      const tagText = (Array.isArray(rec.tags) ? rec.tags : (rec.category ? [rec.category] : [])).join(' ')
       const hit = norm(rec.title || rec.name).indexOf(q) >= 0 ||
-        norm(rec.markdown || rec.note || rec.description || rec.category || '').indexOf(q) >= 0
+        norm(rec.markdown || rec.note || rec.description || tagText).indexOf(q) >= 0
       if (!hit) return
       out.push({
         type, id: rec.id,
         title: rec.title || rec.name || '未命名',
-        sub: rec.category || rec.type || rec.date || '',
+        sub: tagText || rec.type || rec.date || '',
         icon: (BI_LINK_TYPES[type] || {}).icon || 'tag'
       })
     })
@@ -55,14 +56,15 @@ export function searchEntities(state, query, filterTypes) {
 
 /** 按类型返回该类型下全部实体（级联选择器 Tab 切换用） */
 export function listEntitiesByType(state, type) {
+  const subOf = (x) => (Array.isArray(x.tags) && x.tags.length ? x.tags : (x.category ? [x.category] : [])).join(' ')
   const map = {
-    task: (state.tasks || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.title, sub: x.category, icon: 'tasks' })),
-    memo: (state.memos || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.title, sub: x.type, icon: 'note' })),
-    item: (state.items || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.name, sub: x.category, icon: 'backpack' })),
-    collection: (state.collections || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.title, sub: x.category, icon: 'star' })),
-    photo: (state.photos || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.name, sub: x.category, icon: 'image' })),
+    task: (state.tasks || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.title, sub: subOf(x), icon: 'tasks' })),
+    memo: (state.memos || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.title, sub: subOf(x) || x.type, icon: 'note' })),
+    item: (state.items || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.name, sub: subOf(x), icon: 'backpack' })),
+    collection: (state.collections || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.title, sub: subOf(x), icon: 'star' })),
+    photo: (state.photos || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.name, sub: subOf(x), icon: 'image' })),
     location: (state.locations || []).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: x.name, sub: x.date, icon: 'map-pin' })),
-    ledger: ledgerRecords(state).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: (x.type === 'income' ? '收入 ' : '支出 ') + x.amount + ' 元', sub: x.category, icon: 'wallet' }))
+    ledger: ledgerRecords(state).filter((x) => !x.deletedAt).map((x) => ({ type, id: x.id, title: (x.type === 'income' ? '收入 ' : '支出 ') + x.amount + ' 元', sub: subOf(x), icon: 'wallet' }))
   }
   return map[type] || []
 }

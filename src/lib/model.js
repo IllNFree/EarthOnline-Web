@@ -88,12 +88,46 @@ export function migrateTrashToDeletedAt(state) {
   return state
 }
 
+/**
+ * v3.1.0 迁移：把各实体的 category 值幂等并入 tags[]（旧 category 只读保留，可回滚）。
+ * 幂等：tags 已有同名值则跳过；重复执行不再新增。
+ * 覆盖：tasks / items / collections / photos / ledger.records。
+ * 任务类型语义：category==='todo' → taskKind='todo'，不再混进标签。
+ */
+export function migrateCategoryToTags(state) {
+  const mergeOne = (rec) => {
+    if (!rec || typeof rec !== 'object') return
+    const cat = str(rec.category, 60)
+    if (!cat) return
+    const tags = parseTagsInput(rec.tags)
+    if (!tags.includes(cat)) tags.push(cat)
+    rec.tags = tags
+  }
+  ;['tasks', 'items', 'collections', 'photos'].forEach((key) => {
+    arrOf(state[key]).forEach(mergeOne)
+  })
+  arrOf(state.ledger && state.ledger.records).forEach(mergeOne)
+  arrOf(state.tasks).forEach((t) => {
+    if (t && typeof t === 'object') t.taskKind = t.category === 'todo' ? 'todo' : 'task'
+  })
+  state.tagMergeV1 = true
+  return state
+}
+
+// v3.1.0 迁移标记：category 值并入 tags[] 只做一次，旧字段只读保留可回滚
+export const TAG_MERGE_FLAG = 'tagMergeV1'
+
 export const TASK_CATEGORY = {
   main: { label: '主线', cls: 'cat-main' },
   side: { label: '支线', cls: 'cat-side' },
   todo: { label: 'To Do', cls: 'cat-todo' }
 }
 export const TASK_CATEGORY_ORDER = ['main', 'side', 'todo']
+// v3.1.0：任务/待办是系统语义，不是标签 —— 从 category==='todo' 独立成 taskKind
+export const TASK_KIND = {
+  task: { label: '任务', cls: 'kind-task' },
+  todo: { label: '待办', cls: 'kind-todo' }
+}
 export const TASK_STATUS = {
   planning: { label: '规划中', cls: 'status-planning' },
   active: { label: '进行中', cls: 'status-active' },
@@ -138,6 +172,7 @@ export function defaultState() {
   return {
     version: 3,
     birthDate: '',
+    tagMergeV1: false,
     tasks: [],
     memos: [],
     items: [],
@@ -278,6 +313,7 @@ export function sanitizeLedger(raw) {
       amount: Math.min(99999999, Math.max(0, Number(r.amount))),
       category: str(r.category, 60) || '其他',
       note: str(r.note, 500),
+      tags: parseTagsInput(r.tags),
       date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : todayStr(),
       createdAt: str(r.createdAt, 30) || todayStr()
     })),
@@ -904,10 +940,12 @@ export function sanitizeState(raw) {
   const s = {
     version: 3,
     birthDate: str(raw.birthDate, 30),
+    tagMergeV1: raw.tagMergeV1 === true,
     tasks: arrOf(raw.tasks).filter((t) => t && typeof t === 'object').map((t) => ({
       id: str(t.id) || uid('task'),
       parentId: t.parentId || null,
       category: TASK_CATEGORY[t.category] ? t.category : 'side',
+      taskKind: TASK_KIND[t.taskKind] ? t.taskKind : (t.category === 'todo' ? 'todo' : 'task'),
       title: str(t.title),
       status: TASK_STATUS[t.status] ? t.status : 'planning',
       progress: clampProgress(t.progress),
@@ -1097,6 +1135,8 @@ export function sanitizeState(raw) {
   }
   // 旧模型 trash[] → 新模型 deletedAt（记录搬回各自集合，回收站内容不丢）
   migrateTrashToDeletedAt(s)
+  // v3.1.0：category 值幂等并入 tags[]（旧字段保留，只做一次）
+  if (!s.tagMergeV1) migrateCategoryToTags(s)
   return s
 }
 

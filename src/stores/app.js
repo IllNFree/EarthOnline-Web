@@ -302,8 +302,8 @@ export const useAppStore = defineStore('app', () => {
       }
       let type = '', ent = null
       if (kind === 'memo') { const r = ops.addMemo(data, { title: payload.title, tags: payload.tags, markdown: payload.body || '' }); if (r.ok) ent = r.memo; type = 'memo' }
-      else if (kind === 'todo') { const r = ops.addTask(data, { title: payload.title, category: 'todo', status: 'active', note: payload.body || '' }); if (r.ok) ent = r.task; type = 'task' }
-      else if (kind === 'task') { const r = ops.addTask(data, { title: payload.title, category: 'side', status: 'active', note: payload.body || '' }); if (r.ok) ent = r.task; type = 'task' }
+      else if (kind === 'todo') { const r = ops.addTask(data, { title: payload.title, taskKind: 'todo', status: 'active', note: payload.body || '' }); if (r.ok) ent = r.task; type = 'task' }
+      else if (kind === 'task') { const r = ops.addTask(data, { title: payload.title, taskKind: 'task', status: 'active', note: payload.body || '' }); if (r.ok) ent = r.task; type = 'task' }
       else if (kind === 'item') { const r = ops.addItem(data, { name: payload.title, count: 1, description: payload.body || '', cover: '', tags: payload.tags }); if (r.ok) ent = r.item; type = 'item' }
       else if (kind === 'collection') { const r = ops.addCollection(data, { title: payload.title, url: payload.url || '', note: payload.body || '' }); if (r.ok) ent = r.collection; type = 'collection' }
       else if (kind === 'location') { const r = ops.addLocation(data, { name: payload.title, lat: Number(payload.lat) || 0, lng: Number(payload.lng) || 0, date: payload.date || todayStr(), note: payload.body || '' }); if (r.ok) ent = r.entry; type = 'location' }

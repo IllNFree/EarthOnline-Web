@@ -62,9 +62,9 @@ const dayData = computed(() => {
     .filter((r) => !r.deletedAt && (r.date || '').slice(0, 10) === key)
   return { key, tasks, recs }
 })
-// 当日议程按类型分流：任务（category !== 'todo'）与 Todo 用不同标记展示
-const dayTasks = computed(() => dayData.value.tasks.filter((t) => t.category !== 'todo'))
-const dayTodos = computed(() => dayData.value.tasks.filter((t) => t.category === 'todo'))
+// 当日议程按类型分流：任务 / Todo 用不同标记展示（v3.1.0 读 taskKind）
+const dayTasks = computed(() => dayData.value.tasks.filter((t) => (t.taskKind || 'task') !== 'todo'))
+const dayTodos = computed(() => dayData.value.tasks.filter((t) => t.taskKind === 'todo'))
 
 // ---------- 卡片内交互（全部 @pointerdown.stop，绝不触发画布拖拽） ----------
 const newTodo = ref('')
@@ -73,7 +73,7 @@ function addTodo() {
   if (!title) return
   // 状态必须落在 TASK_STATUS 合法集合内（planning/active/paused/done）——
   // 早前误用 'todo' 会被 addTask 静默降级为 'planning'，与 updateTask 的非法状态被丢弃形成死循环。
-  store.addTask({ title, status: 'active', category: 'todo', dueDate: todayStr() })
+  store.addTask({ title, status: 'active', taskKind: 'todo', dueDate: todayStr() })
   newTodo.value = ''
 }
 function toggleTodo(t) {
@@ -646,7 +646,7 @@ function saveTask() {
   const title = taskSheet.title.trim()
   if (!title) return
   const date = /^\d{4}-\d{2}-\d{2}$/.test(taskSheet.date) ? taskSheet.date : todayStr()
-  store.addTask({ title, status: 'active', category: 'todo', dueDate: date, dueTime: taskSheet.time })
+  store.addTask({ title, status: 'active', taskKind: 'todo', dueDate: date, dueTime: taskSheet.time })
   const p = date.split('-').map(Number)
   calCursor.value = new Date(p[0], p[1] - 1, p[2])
   selectedDay.value = date
@@ -655,7 +655,7 @@ function saveTask() {
 
 // ---------- 待办：按时间分组 ----------
 const todo = computed(() => {
-  const list = store.live.tasks.filter((t) => t.category === 'todo')
+  const list = store.live.tasks.filter((t) => t.taskKind === 'todo')
   const today = todayStr()
   const g = { today: [], week: [], later: [], none: [], done: [] }
   list.forEach((t) => {
@@ -687,10 +687,10 @@ const todo = computed(() => {
   }
 })
 
-// ---------- 任务面板（日常任务 / 支线，category !== 'todo'） ----------
+// ---------- 任务面板（日常任务 / 支线，taskKind !== 'todo'） ----------
 const newTask = ref('')
 const taskPanel = computed(() => {
-  const all = store.live.tasks.filter((t) => t.category !== 'todo')
+  const all = store.live.tasks.filter((t) => (t.taskKind || 'task') !== 'todo')
   const open = all.filter((t) => t.status !== 'done')
     .sort((a, b) => ((a.dueDate || '9999') < (b.dueDate || '9999') ? -1 : 1))
   const done = all.filter((t) => t.status === 'done')
@@ -838,7 +838,7 @@ function unlinkRec(r) {
 }
 function newTaskForRec(r) {
   const title = (r.note || r.category || '消费') + ' ¥' + money(r.amount)
-  const res = store.addTask({ title, status: 'active', category: 'todo', dueDate: r.date || todayStr() })
+  const res = store.addTask({ title, status: 'active', taskKind: 'todo', dueDate: r.date || todayStr() })
   if (res && res.task) linkRecToTask(r, res.task)
   else store.showToast('新建任务失败')
 }

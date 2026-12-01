@@ -3,7 +3,7 @@
 import { ref, computed, inject } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
-import { TASK_CATEGORY, TASK_STATUS } from '../lib/model.js'
+import { TASK_STATUS } from '../lib/model.js'
 import Icon from './Icon.vue'
 import MarkdownView from './MarkdownView.vue'
 
@@ -22,7 +22,6 @@ const open = ref(true)
 const showNote = ref(false)
 const children = computed(() => store.live.tasks.filter((t) => t.parentId === props.task.id))
 
-function catLabel(c) { return (TASK_CATEGORY[c] || {}).label || c }
 function statusLabel(s) { return (TASK_STATUS[s] || {}).label || s }
 function toggle() { store.toggleTaskDone(props.task.id); store.showToast('已更新') }
 function select() { emit('select', props.task.id) }
@@ -65,7 +64,7 @@ function addChild() { if (openEditor) openEditor(null, props.task.id) }
           <span style="font-weight:600" :style="task.status === 'done' ? 'text-decoration:line-through;opacity:.6' : ''">{{ task.title }}</span>
         </div>
         <div class="row wrap" style="gap:6px;margin-top:4px">
-          <span class="chip" :class="task.category">{{ catLabel(task.category) }}</span>
+          <span v-for="tag in (task.tags || [])" :key="tag" class="chip">{{ tag }}</span>
           <span class="chip" :class="task.status">{{ statusLabel(task.status) }}</span>
           <span v-if="task.note" class="chip"><Icon name="note" :size="11" /> 备注</span>
           <span v-if="children.length" class="chip"><Icon name="layers" :size="11" /> {{ children.length }} 个子任务</span>

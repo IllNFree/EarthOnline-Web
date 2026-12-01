@@ -1,6 +1,6 @@
 // ===== 业务操作层：就地修改 state，由 store 负责持久化 =====
 import {
-  uid, todayStr, clampProgress, parseTagsInput, pushActivity, TASK_CATEGORY, TASK_STATUS,
+  uid, todayStr, clampProgress, parseTagsInput, pushActivity, TASK_CATEGORY, TASK_STATUS, TASK_KIND,
   TRASH_TTL_DAYS, TRASH_KINDS, LEDGER_EXPENSE_PRESET, LEDGER_INCOME_PRESET,
   SOFT_KIND_MAP, SOFT_KINDS, isDeleted, purgeExpiredSoftDeleted,
   CANVAS_PANELS, CANVAS_PANEL_KINDS, STACK_PANEL_KINDS, ARCMIND_HOME,
@@ -21,14 +21,16 @@ export function trashKindLabel(kind) {
 }
 
 export function addTask(state, data) {
-  const category = TASK_CATEGORY[data.category] ? data.category : 'side'
+  // v3.1.0：category 保留只读兼容；taskKind 才是任务/待办的系统语义
+  const category = TASK_CATEGORY[data.category] ? data.category : (data.taskKind === 'todo' ? 'todo' : 'side')
+  const taskKind = TASK_KIND[data.taskKind] ? data.taskKind : (category === 'todo' ? 'todo' : 'task')
   const status = TASK_STATUS[data.status] ? data.status : 'planning'
   const title = String(data.title || '').trim()
   if (!title) return { ok: false, error: '标题不能为空', task: null }
   const task = {
     id: uid('task'),
     parentId: data.parentId || null,
-    category, title, status,
+    category, taskKind, title, status,
     progress: status === 'done' ? 100 : clampProgress(data.progress),
     note: String(data.note || ''),
     // 2026-11-04：任务同样支持截止日期/时间（此前仅 category==='todo' 才保存）
@@ -48,6 +50,10 @@ export function updateTask(state, id, patch) {
   if (!t) return null
   if (patch.title !== undefined) { const v = String(patch.title).trim(); if (v) t.title = v }
   if (patch.category && TASK_CATEGORY[patch.category]) t.category = patch.category
+  if (patch.taskKind && TASK_KIND[patch.taskKind]) {
+    t.taskKind = patch.taskKind
+    if (patch.taskKind === 'todo') t.category = 'todo'
+  }
   if (patch.status && TASK_STATUS[patch.status]) {
     t.status = patch.status
     t.doneAt = patch.status === 'done' ? new Date().toISOString() : null
@@ -438,6 +444,7 @@ export function addLedgerRecord(state, data) {
     type: data.type === 'income' ? 'income' : 'expense',
     amount: Math.min(99999999, amount),
     category: String(data.category || '其他'),
+    tags: parseTagsInput(data.tags),
     note: String(data.note || ''),
     date: /^\d{4}-\d{2}-\d{2}$/.test(data.date) ? data.date : todayStr(),
     createdAt: todayStr(),
@@ -458,6 +465,7 @@ export function updateLedgerRecord(state, id, data) {
   }
   if (data.type !== undefined) rec.type = data.type === 'income' ? 'income' : 'expense'
   if (data.category !== undefined) rec.category = String(data.category || '其他').slice(0, 60)
+  if (data.tags !== undefined) rec.tags = parseTagsInput(data.tags)
   if (data.note !== undefined) rec.note = String(data.note || '').slice(0, 500)
   if (data.date !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(data.date)) rec.date = data.date
   // 3.0：关联 / 解除关联任务
