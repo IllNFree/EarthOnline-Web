@@ -17,6 +17,7 @@ import { parse } from 'marked'
 import { useAppStore } from '../../stores/app.js'
 import { usePreview } from '../../stores/preview.js'
 import { entityOf, unlinkEdge } from '../core/entityRefs.js'
+import { applySpaceTemplate } from '../core/workspace.js'
 
 // 竖屏：单指空白直接平移 + 降低同屏 DOM 卡上限（流畅性）
 let portraitPan = false
@@ -339,6 +340,9 @@ const PANEL_COLORS = {
 // 文件夹页：9 项 3×3 —— 空间 / 组 / 任务单 / 待办集 / 背包 / 收藏夹 / 笔记本 / 相册 / 账本
 const FOLDER_TYPES = computed(() => [
   { key: '__space', label: '空间', icon: 'folder', desc: '新建子空间，双击空间卡进入', type: 'space' },
+  { key: '__tpl_bookshelf', label: '书架', icon: 'book', desc: '模板：收藏封面墙 + 读书笔记', type: 'spaceTemplate' },
+  { key: '__tpl_media', label: '媒体库', icon: 'music', desc: '模板：影音封面墙 + 音乐卡', type: 'spaceTemplate' },
+  { key: '__tpl_travel', label: '旅行规划', icon: 'map-pin', desc: '模板：地图 + 行程清单 + 相册', type: 'spaceTemplate' },
   { key: '__group', label: '组', icon: 'layers', desc: '虚线分类容器，把卡片拖进来收纳', type: 'group', w: 300, h: 220 },
   { key: 'task', label: '任务单', icon: 'tasks', desc: '任务清单与截止日期', type: 'panel', w: 368, h: 208 },
   { key: 'todo', label: '待办集', icon: 'checklist', desc: '待办分组', type: 'panel', w: 368, h: 208 },
@@ -1676,6 +1680,15 @@ function createCardFromMenu(key) {
     if (r && r.card) selectOnly(r.card.id)
     invalidate()
     emit('toast', '已新建空间，双击空间卡进入')
+    return
+  }
+  // v3.1.0 子空间模板：创建空间 → 进入 → 按模板铺卡
+  if (def.type === 'spaceTemplate') {
+    const tplKey = String(key).replace('__tpl_', '')
+    const res = applySpaceTemplate(props.ws, tplKey, { x: wx, y: wy })
+    if (!res) return
+    invalidate()
+    emit('toast', '已按「' + res.space.name + '」模板创建空间')
     return
   }
   // 组：画布上放一个空的虚线分类容器

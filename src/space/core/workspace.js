@@ -78,6 +78,44 @@ function emptySpace(id, name, parentId, camera) {
   }
 }
 
+// v3.1.0 子空间预设：模板清单（新建空间时选择，选了才铺卡）
+export const SPACE_TEMPLATES = {
+  bookshelf: {
+    name: '书架', color: '#DCD6C8',
+    nodes: [
+      { kind: 'panel', panelKind: 'collections', filterTag: '书', coverMode: 'grid', x: 40, y: 0, w: 560, h: 420 },
+      { kind: 'card', cardKind: 'note', title: '读书笔记', x: 620, y: 0, w: 340, h: 300 }
+    ]
+  },
+  media: {
+    name: '媒体库', color: '#9C8FD1',
+    nodes: [
+      { kind: 'panel', panelKind: 'collections', filterTag: '影音', coverMode: 'grid', x: 40, y: 0, w: 560, h: 420 },
+      { kind: 'card', cardKind: 'audio', x: 620, y: 0, w: 292, h: 188 }
+    ]
+  },
+  travel: {
+    name: '旅行规划', color: '#6FAFC6',
+    nodes: [
+      { kind: 'panel', panelKind: 'map', x: 40, y: 0, w: 480, h: 440 },
+      { kind: 'panel', panelKind: 'todo', filterTag: '旅行', x: 540, y: 0, w: 368, h: 208 },
+      { kind: 'panel', panelKind: 'album', filterTag: '旅行', x: 540, y: 228, w: 280, h: 208 }
+    ]
+  }
+}
+
+/** 应用空间模板：创建空间并铺卡（返回 { space, card, nodes }） */
+export function applySpaceTemplate(ws, key, position) {
+  const tpl = SPACE_TEMPLATES[key]
+  if (!ws || !tpl) return null
+  const parentId = ws.currentId
+  const r = ws.createSpace(tpl.name, parentId, { position, color: tpl.color, enter: true })
+  if (!r || !r.space) return null
+  const nodes = tpl.nodes.map((patch) => ws.addNode({ ...patch, spaceId: r.space.id, title: patch.title || tpl.name, silent: true }))
+  if (ws.saveNow) ws.saveNow()
+  return { space: r.space, card: r.card, nodes }
+}
+
 export class Workspace {
   constructor() {
     this.version = 1
