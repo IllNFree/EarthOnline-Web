@@ -86,13 +86,39 @@ const entity = computed(() => {
     push('地址', rec.address)
     push('经纬度', (rec.lng != null && rec.lat != null) ? rec.lng + ', ' + rec.lat : '')
   }
-  return { type, title, fields, tags: tagsOf(rec), photoSrc, bodyHtml, missing: false }
+  // v3.1.0：封面覆盖（dataUrl / http(s) / eo-media；本地媒体在预览内嵌播放）
+  let coverSrc = ''
+  const rawCover = String(rec.cover || '')
+  if (/^(data:|https?:|eo-media:)/i.test(rawCover)) coverSrc = rawCover
+  else if (rec.fileMeta && /^image\//i.test(String(rec.fileMeta.mime || ''))) coverSrc = String(rec.fileMeta.dataUrl || '')
+  if (type === 'task' || type === 'memo' || type === 'collection' || type === 'item') {
+    fields.push({ k: '被引用', v: String(store.relatedEntitiesFor(type, rec.id).filter((r) => r.dir === 'in').length) })
+  }
+  return { type, title, fields, tags: tagsOf(rec), photoSrc, coverSrc, bodyHtml, missing: false }
 })
 
 const rels = computed(() => {
   const cur = state.current
   return cur ? store.relatedEntitiesFor(cur.type, cur.id) : []
 })
+// v3.1.0 第④/⑪项：关联分「我关联的 / 被引用」两组 + 被引用计数
+const outgoing = computed(() => rels.value.filter((r) => r.dir === 'out'))
+const incoming = computed(() => rels.value.filter((r) => r.dir === 'in'))
+const entityUrl = computed(() => {
+  const cur = state.current
+  if (!cur) return ''
+  const d = store.data
+  let rec = null
+  if (cur.type === 'task') rec = (d.tasks || []).find((x) => x.id === cur.id)
+  else if (cur.type === 'memo') rec = (d.memos || []).find((x) => x.id === cur.id)
+  else if (cur.type === 'collection') rec = (d.collections || []).find((x) => x.id === cur.id)
+  if (!rec) return ''
+  return String(rec.linkUrl || rec.url || '')
+})
+function openExternal() {
+  const url = entityUrl.value
+  if (/^https?:\/\//i.test(url)) { try { window.open(url, '_blank', 'noopener') } catch (e) {} }
+}
 
 function focusInCanvas() {
   const cur = state.current
@@ -130,6 +156,7 @@ function focusInCanvas() {
 
         <template v-else>
           <div v-if="entity.photoSrc" class="epd-photo"><img :src="entity.photoSrc" :alt="entity.title" /></div>
+          <div v-else-if="entity.coverSrc" class="epd-photo"><img :src="entity.coverSrc" :alt="entity.title" /></div>
           <div v-if="entity.fields.length" class="epd-fields">
             <div v-for="f in entity.fields" :key="f.k" class="epd-field">
               <span class="epd-k">{{ f.k }}</span><span class="epd-v">{{ f.v }}</span>
@@ -142,18 +169,30 @@ function focusInCanvas() {
         </template>
 
         <div class="epd-rel">
-          <div class="epd-rel-lab">关联内容 <span>{{ rels.length }}</span></div>
-          <div v-if="rels.length" class="epd-rel-list">
-            <button v-for="(r, i) in rels" :key="r.type + r.id + i" class="epd-chip" :class="{ in: r.dir === 'in' }"
+          <div class="epd-rel-lab">我关联的 <span>{{ outgoing.length }}</span></div>
+          <div v-if="outgoing.length" class="epd-rel-list">
+            <button v-for="(r, i) in outgoing" :key="'o' + r.type + r.id + i" class="epd-chip"
               @click="open(r.type, r.id)">
               <Icon :name="(BI_LINK_TYPES[r.type] || {}).icon || 'tag'" :size="12" />
               {{ r.title }}
             </button>
           </div>
-          <div v-else class="epd-empty">暂无关联</div>
+          <div v-else class="epd-empty">无</div>
+          <div class="epd-rel-lab" style="margin-top:8px">被引用 <span>{{ incoming.length }}</span></div>
+          <div v-if="incoming.length" class="epd-rel-list">
+            <button v-for="(r, i) in incoming" :key="'i' + r.type + r.id + i" class="epd-chip in"
+              @click="open(r.type, r.id)">
+              <Icon :name="(BI_LINK_TYPES[r.type] || {}).icon || 'tag'" :size="12" />
+              {{ r.title }}
+            </button>
+          </div>
+          <div v-else class="epd-empty">无</div>
         </div>
 
         <div class="epd-foot">
+          <button v-if="entityUrl" class="epd-locate" @click="openExternal">
+            <Icon name="link" :size="14" /> 打开原页
+          </button>
           <button class="epd-locate" @click="focusInCanvas">
             <Icon name="map-pin" :size="14" /> 在画布中定位
           </button>

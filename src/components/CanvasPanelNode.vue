@@ -6,6 +6,7 @@
 //   地图 = 锁按钮切换地图模式、相册 = 瀑布流 + 大图、待办 = 分组、记账 = 明细。
 import { computed, ref, reactive, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
+import { usePreview } from '../stores/preview.js'
 import { ACHIEVEMENTS } from '../lib/achievements.js'
 import { steamGames, steamTotal } from '../services/steamCache.js'
 import { todayStr } from '../lib/model.js'
@@ -16,8 +17,25 @@ import GlassBottomSheet from './GlassBottomSheet.vue'
 import { buildCatColorMap, colorOf } from '../lib/calColors.js'
 import { refreshData } from '../services/globalActions.js'
 
-const props = defineProps({ kind: { type: String, default: 'backpack' } })
+const props = defineProps({
+  kind: { type: String, default: 'backpack' },
+  // v3.1.0 第③项：面板卡预置筛选（留空=全部）；收藏卡封面墙模式
+  filterTag: { type: String, default: '' },
+  coverMode: { type: String, default: 'list' } // 'list' | 'grid'
+})
 const store = useAppStore()
+const preview = usePreview()
+// v3.1.0：统一筛选（tag 留空显示全部，旧档回退 category）
+const matchFilter = (rec) => !props.filterTag ||
+  (Array.isArray(rec.tags) && rec.tags.includes(props.filterTag)) ||
+  (!rec.tags && rec.category === props.filterTag)
+// v3.1.0 第④项：统一打开规则 —— http(s) 新标签；本地媒体预览内嵌；否则就地预览
+function openEntity(type, rec) {
+  if (!rec) return
+  const url = rec.linkUrl || rec.url || ''
+  if (/^https?:\/\//i.test(url)) { try { window.open(url, '_blank', 'noopener') } catch (e) {} ; return }
+  try { preview.open(type, rec.id) } catch (e) { /* 预览不可用时静默 */ }
+}
 
 // ---------- 尺寸断点：宽 + 高双维度（resize 时实时切换内容层级） ----------
 const rootEl = ref(null)
@@ -88,7 +106,7 @@ function delLedger(r) { store.deleteLedgerRecord(r.id) }
 
 // ---------- 背包统计 ----------
 const bag = computed(() => {
-  const list = store.live.items
+  const list = store.live.items.filter(matchFilter)
   const cats = {}
   list.forEach((i) => { const c = i.category || '未分类'; cats[c] = (cats[c] || 0) + 1 })
   const top = Object.keys(cats).map((k) => ({ name: k, n: cats[k] })).sort((a, b) => b.n - a.n).slice(0, 5)
@@ -104,7 +122,7 @@ const bag = computed(() => {
 
 // ---------- 笔记：小 = 列表 / 中 = 列表 + 摘要 / 大 = 单篇分页阅读 ----------
 const notes = computed(() => {
-  const list = store.live.memos.slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1))
+  const list = store.live.memos.filter(matchFilter).slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1))
   return { total: list.length, list }
 })
 const notePage = ref(0)
@@ -690,7 +708,7 @@ const todo = computed(() => {
 // ---------- 任务面板（日常任务 / 支线，taskKind !== 'todo'） ----------
 const newTask = ref('')
 const taskPanel = computed(() => {
-  const all = store.live.tasks.filter((t) => (t.taskKind || 'task') !== 'todo')
+  const all = store.live.tasks.filter((t) => (t.taskKind || 'task') !== 'todo').filter(matchFilter)
   const open = all.filter((t) => t.status !== 'done')
     .sort((a, b) => ((a.dueDate || '9999') < (b.dueDate || '9999') ? -1 : 1))
   const done = all.filter((t) => t.status === 'done')
@@ -851,7 +869,7 @@ function toggleRecTask(r) {
 
 // ---------- 收藏面板（可在面板内直接新建收藏） ----------
 const collectionPanel = computed(() => {
-  const list = store.live.collections.slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1))
+  const list = store.live.collections.filter(matchFilter).slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1))
   const max = sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-lg' ? 9 : 6))
   return { total: list.length, items: list.slice(0, max), more: Math.max(0, list.length - max) }
 })
@@ -867,9 +885,14 @@ function addCollectionQuick() {
   newCollection.url = ''
   store.showToast('已添加到收藏')
 }
-function openCollection(c) {
-  if (!c || !c.url) return
-  try { window.open(c.url, '_blank', 'noopener') } catch (e) { /* 弹窗被拦截时忽略 */ }
+// 封面墙用的封面源：cover → fileMeta.dataUrl → 空（占位）
+function coverSrcOf(c) {
+  if (!c) return ''
+  const cover = c.cover || ''
+  if (/^(data:|https?:|eo-media:)/i.test(cover)) return cover
+  const fm = c.fileMeta
+  if (fm && /^image\//i.test(String(fm.mime || '')) && fm.dataUrl) return fm.dataUrl
+  return ''
 }
 
 // ---------- 数据可视化面板：六宫格指标 + 近 7 天活跃 ----------
@@ -1330,16 +1353,18 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         <span class="col-hero-n">{{ collectionPanel.total }}<i>条收藏</i></span>
         <span v-if="collectionPanel.items.length" class="col-hero-s">最近 {{ collectionPanel.items[0].category || '收藏' }}</span>
       </div>
-      <div class="pn-col-list">
-        <button v-for="c in collectionPanel.items" :key="c.id" class="pn-col-row"
-          :title="c.title + (c.url ? ' · ' + c.url : '')" @pointerdown.stop @click.stop="openCollection(c)">
+      <div class="pn-col-list" :class="{ 'pn-col-grid': coverMode === 'grid' }">
+        <button v-for="c in collectionPanel.items" :key="c.id"
+          :class="coverMode === 'grid' ? 'pn-col-tile' : 'pn-col-row'"
+          :title="c.title + (c.url ? ' · ' + c.url : '')" @pointerdown.stop @click.stop="openEntity('collection', c)">
           <span class="pn-col-cover">
-            <b>{{ (c.title || '?').slice(0, 1) }}</b>
+            <img v-if="coverMode === 'grid' && coverSrcOf(c)" :src="coverSrcOf(c)" :alt="c.title" />
+            <b v-else>{{ (c.title || '?').slice(0, 1) }}</b>
             <svg viewBox="0 0 12 12" class="pn-col-star" aria-hidden="true"><path d="M6 .8l1.6 3.3 3.6.5-2.6 2.5.6 3.6L6 8.9 2.8 10.7l.6-3.6L.8 4.6l3.6-.5z" /></svg>
           </span>
           <span class="pn-col-main">
             <span class="pn-col-t">{{ c.title }}</span>
-            <span v-if="sizeClass !== 'sz-xs'" class="pn-col-x">{{ c.category || '收藏' }}<i v-if="c.url"> · 可打开</i></span>
+            <span v-if="sizeClass !== 'sz-xs'" class="pn-col-x">{{ (c.tags || []).join(' ') || c.category || '收藏' }}<i v-if="c.url"> · 可打开</i></span>
           </span>
         </button>
         <div v-if="!collectionPanel.items.length" class="pn-foot">还没有收藏，在下方添加</div>
@@ -2428,6 +2453,16 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .pn-col-list .pn-col-row:nth-child(even) .pn-col-cover { background: linear-gradient(150deg, #C7B49F, #9E876F); }
 .pn-col-list .pn-col-row:nth-child(3n) .pn-col-cover { background: linear-gradient(150deg, #B7A7BE, #8B7A99); }
 .pn-col-star { position: absolute; right: -2px; top: -3px; width: clamp(9px, 3cqw, 12px); height: auto; fill: #E8B25F; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .22)); }
+
+/* v3.1.0 收藏封面墙：网格布局，hover 沿用画布 --eo-lift 动效规格 */
+.pn-col-list.pn-col-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; align-content: start; }
+.pn-col-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: none; background: transparent; text-align: left; cursor: pointer; color: var(--pn-ink, #2C2C2C); transition: transform var(--eo-lift-dur, .2s) var(--eo-lift-ease, cubic-bezier(.2,.8,.2,1)), box-shadow var(--eo-lift-dur, .2s) var(--eo-lift-ease, cubic-bezier(.2,.8,.2,1)); }
+.pn .pn-col-tile:hover { transform: translateY(var(--eo-lift, -3px)); box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08)); }
+.pn-col-tile .pn-col-cover { width: 100%; height: auto; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden; }
+.pn-col-tile .pn-col-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pn-col-tile .pn-col-main { width: 100%; }
+.pn-col-tile .pn-col-t { font-size: clamp(9px, 2.6cqw, 11px); }
+.pn-col-tile .pn-col-x { display: none; }
 
 /* 成就：奖杯 + 渐变进度条 + 徽章 */
 .ach-hero { display: flex; align-items: center; gap: clamp(6px, 2.2cqw, 10px); flex: none; }

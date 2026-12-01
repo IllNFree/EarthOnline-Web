@@ -26,7 +26,7 @@ const showEdit = ref(false)
 const editing = ref(null)
 const relShow = ref(false)
 // 取消默认分类：类型与标签合并为纯用户自定义标签（需求 #15）
-const form = ref({ id: null, title: '', tags: '', html: '' })
+const form = ref({ id: null, title: '', tags: '', cover: '', linkUrl: '', html: '' })
 const editorRef = ref(null)
 
 const notes = computed(() => store.live.memos)
@@ -47,18 +47,18 @@ function toggleTodo() {
 }
 function openNew() {
   editing.value = null
-  form.value = { id: null, title: '', tags: '', html: '' }
+  form.value = { id: null, title: '', tags: '', cover: '', linkUrl: '', html: '' }
   showEdit.value = true
   nextTick(() => editorRef.value && (editorRef.value.innerHTML = ''))
 }
 function openEdit(m) {
   editing.value = m
-  form.value = { id: m.id, title: m.title, tags: (m.tags || []).join(' '), html: m.markdown || '' }
+  form.value = { id: m.id, title: m.title, tags: (m.tags || []).join(' '), cover: m.cover || '', linkUrl: m.linkUrl || '', html: m.markdown || '' }
   showEdit.value = true
   nextTick(() => { if (editorRef.value) editorRef.value.innerHTML = m.markdown || '' })
 }
 function save() {
-  const payload = { title: form.value.title, tags: form.value.tags, markdown: editorRef.value ? editorRef.value.innerHTML : form.value.html }
+  const payload = { title: form.value.title, tags: form.value.tags, cover: form.value.cover, linkUrl: form.value.linkUrl, markdown: editorRef.value ? editorRef.value.innerHTML : form.value.html }
   if (editing.value) { store.updateMemo(editing.value.id, payload); store.showToast('已保存') }
   else { const r = store.addMemo(payload); if (!r.ok) return store.showToast(r.error); store.showToast('已保存笔记') }
   showEdit.value = false
@@ -138,6 +138,8 @@ function onEditorInput() {
     <Modal title="笔记编辑" :show="showEdit" @close="showEdit = false">
       <div class="field"><label>标题</label><input v-model="form.title" placeholder="标题" /></div>
       <div class="field"><label>标签（纯标签，空格/逗号分隔）</label><input v-model="form.tags" placeholder="如：复盘 灵感" /></div>
+      <div class="field"><label>封面链接（可选）</label><input v-model="form.cover" placeholder="http(s) / data:image" /></div>
+      <div class="field"><label>跳转链接（可选）</label><input v-model="form.linkUrl" placeholder="http(s)://…" /></div>
       <div class="row" style="gap:8px;margin:8px 0;position:sticky;top:0">
         <button class="chip" @click="exec('bold')"><b>B</b></button>
         <button class="chip" @click="exec('italic')"><i>I</i></button>

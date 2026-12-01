@@ -53,13 +53,13 @@ const relatedForEditor = computed(() => (editor.value.id ? store.relatedEntities
 const relatedLedgerForEditor = computed(() => relatedForEditor.value.filter((r) => r.type === 'ledger'))
 // 编辑器：id=null 新建；携带 parentId 表示"给某任务添加子任务"
 // v3.1.0：类型随 Tab 自动决定（taskKind），进度从 0 开始
-const editor = ref({ id: null, parentId: null, title: '', taskKind: 'task', status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '' })
+const editor = ref({ id: null, parentId: null, title: '', taskKind: 'task', status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '', cover: '', linkUrl: '' })
 provide('taskEditor', openEditor)
 function openEditor(task, parentId) {
   if (task) {
-    editor.value = { id: task.id, parentId: task.parentId, title: task.title, taskKind: task.taskKind || 'task', status: task.status, progress: task.progress, note: task.note, dueDate: task.dueDate || '', dueTime: task.dueTime || '', tags: (task.tags || []).join(' ') }
+    editor.value = { id: task.id, parentId: task.parentId, title: task.title, taskKind: task.taskKind || 'task', status: task.status, progress: task.progress, note: task.note, dueDate: task.dueDate || '', dueTime: task.dueTime || '', tags: (task.tags || []).join(' '), cover: task.cover || '', linkUrl: task.linkUrl || '' }
   } else {
-    editor.value = { id: null, parentId: parentId || null, title: '', taskKind: (tab.value === 'todo' ? 'todo' : 'task'), status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '' }
+    editor.value = { id: null, parentId: parentId || null, title: '', taskKind: (tab.value === 'todo' ? 'todo' : 'task'), status: 'active', progress: 0, note: '', dueDate: '', dueTime: '', tags: '', cover: '', linkUrl: '' }
   }
   showAdd.value = true
 }
@@ -94,10 +94,10 @@ function saveEditor() {
   const f = editor.value
   if (!String(f.title || '').trim()) { store.showToast('标题不能为空'); return }
   if (f.id) {
-    store.updateTask(f.id, { title: f.title, status: f.status, note: f.note, dueDate: f.dueDate || null, dueTime: f.dueTime || null, parentId: f.parentId || null, taskKind: f.taskKind, tags: f.tags })
+    store.updateTask(f.id, { title: f.title, status: f.status, note: f.note, dueDate: f.dueDate || null, dueTime: f.dueTime || null, parentId: f.parentId || null, taskKind: f.taskKind, tags: f.tags, cover: f.cover, linkUrl: f.linkUrl })
     store.showToast('已保存修改')
   } else {
-    const r = store.addTask({ title: f.title, taskKind: f.taskKind, status: f.status, note: f.note, dueDate: f.dueDate, dueTime: f.dueTime, parentId: f.parentId || null, tags: f.tags })
+    const r = store.addTask({ title: f.title, taskKind: f.taskKind, status: f.status, note: f.note, dueDate: f.dueDate, dueTime: f.dueTime, parentId: f.parentId || null, tags: f.tags, cover: f.cover, linkUrl: f.linkUrl })
     if (!r.ok) { store.showToast(r.error); return }
     store.showToast(f.parentId ? '已添加子任务' : '已创建任务')
   }
@@ -243,6 +243,8 @@ function batchExport() {
       <div class="field"><label>标签（空格或逗号分隔）</label>
         <input v-model="editor.tags" placeholder="如：工作 重要" />
       </div>
+      <div class="field"><label>封面链接（可选）</label><input v-model="editor.cover" placeholder="http(s) / data:image" /></div>
+      <div class="field"><label>跳转链接（可选）</label><input v-model="editor.linkUrl" placeholder="http(s)://…" /></div>
       <div class="field"><label>截止日期与时间（可选）</label>
         <input type="datetime-local" v-model="dueLocal" />
       </div>

@@ -956,6 +956,8 @@ export function sanitizeState(raw) {
       lastModified: str(t.lastModified, 30) || todayStr(),
       doneAt: t.doneAt || null,
       tags: parseTagsInput(t.tags),
+      cover: str(t.cover, 200000),
+      linkUrl: str(t.linkUrl, 1000),
       deletedAt: t.deletedAt || null
     })),
     memos: arrOf(raw.memos).filter((m) => m && typeof m === 'object').map((m) => ({
@@ -964,6 +966,8 @@ export function sanitizeState(raw) {
       markdown: str(m.markdown, 50000),
       type: MEMO_TYPE[m.type] ? m.type : 'note',
       tags: parseTagsInput(m.tags),
+      cover: str(m.cover, 200000),
+      linkUrl: str(m.linkUrl, 1000),
       createdAt: str(m.createdAt, 30) || todayStr(),
       updatedAt: str(m.updatedAt, 30) || todayStr(),
       deletedAt: m.deletedAt || null
@@ -1191,6 +1195,9 @@ function sanitizeWhiteboardNode(n) {
     text: str(n.text, 2000),
     // v2.2.0 卡片矩阵：结构化卡片数据（图表序列 / 倒计时目标 / 健康指标 …），容错为对象
     cardData: (n.cardData && typeof n.cardData === 'object') ? n.cardData : null,
+    // v3.1.0：面板卡筛选标签 / 收藏封面墙模式（白名单同步，否则加载被丢弃）
+    filterTag: str(n.filterTag, 60) || '',
+    coverMode: n.coverMode === 'grid' ? 'grid' : 'list',
     // v2.1.0 终极重构：节点标签（自定义分组）
     tags: parseTagsInput(n.tags),
     // v2.1.1 画布精简：所属堆叠组（null = 自由卡片）+ 组内槽位（0 = 顶层卡）

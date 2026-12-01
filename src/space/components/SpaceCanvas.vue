@@ -2083,7 +2083,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
         :class="['kind-' + (n.panelKind || n.cardKind || n.kind), { selected: selectedIds.has(n.id), hovered: ui.hoverId === n.id, stacked: (n.stackIdx || 0) > 0, 'sp-folder-collapsed': n.folderCollapsed, pressing: pressingId === n.id, 'link-source': linkSourceId === n.id, 'stack-target': stackTargetId === n.id }]"
         :title="n.panelKind === 'map' ? '拖动整张地图卡；点右上角锁按钮后由地图接管拖动' : ''"
         :style="cardStyle(n)" @pointerdown="onCardPointerDown($event, n)" @dblclick.stop.prevent="onCardDblClick($event, n)">
-        <CanvasPanelNode v-if="n.kind === 'panel'" :kind="n.panelKind" />
+        <CanvasPanelNode v-if="n.kind === 'panel'" :kind="n.panelKind" :filter-tag="n.filterTag || ''" :cover-mode="n.coverMode || 'list'" />
         <CanvasCardBody v-else-if="n.kind === 'card'" :node="n" :rev="cardRev[n.id] || 0" @patch="patchCard(n, $event)" />
         <template v-else>
           <div class="sp-note-text">{{ n.text }}</div>

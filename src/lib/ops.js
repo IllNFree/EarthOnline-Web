@@ -38,7 +38,9 @@ export function addTask(state, data) {
     dueTime: /^\d{2}:\d{2}$/.test(data.dueTime || '') ? data.dueTime : null,
     createdAt: todayStr(), lastModified: todayStr(),
     doneAt: status === 'done' ? new Date().toISOString() : null,
-    tags: parseTagsInput(data.tags)
+    tags: parseTagsInput(data.tags),
+    cover: String(data.cover || ''),
+    linkUrl: String(data.linkUrl || '')
   }
   state.tasks.push(task)
   pushActivity(state, 'flag', '新建任务「' + title + '」')
@@ -64,6 +66,8 @@ export function updateTask(state, id, patch) {
   if (patch.dueDate !== undefined) t.dueDate = patch.dueDate || null
   if (patch.dueTime !== undefined) t.dueTime = /^\d{2}:\d{2}$/.test(patch.dueTime || '') ? patch.dueTime : null
   if (patch.tags !== undefined) t.tags = parseTagsInput(patch.tags)
+  if (patch.cover !== undefined) t.cover = String(patch.cover || '')
+  if (patch.linkUrl !== undefined) t.linkUrl = String(patch.linkUrl || '')
   if (patch.parentId !== undefined) t.parentId = patch.parentId || null
   t.lastModified = todayStr()
   syncAchievements(state)
@@ -90,6 +94,9 @@ export function addMemo(state, data) {
     markdown: String(data.markdown || ''),
     type: data.type || 'note',
     tags: parseTagsInput(data.tags),
+    // v3.1.0：封面 + 外链（与收藏 url 并存时 linkUrl 优先）
+    cover: String(data.cover || ''),
+    linkUrl: String(data.linkUrl || ''),
     createdAt: todayStr(), updatedAt: todayStr()
   }
   state.memos.push(memo)
@@ -105,6 +112,8 @@ export function updateMemo(state, id, patch) {
   if (patch.markdown !== undefined) m.markdown = String(patch.markdown)
   if (patch.type !== undefined) m.type = patch.type
   if (patch.tags !== undefined) m.tags = parseTagsInput(patch.tags)
+  if (patch.cover !== undefined) m.cover = String(patch.cover || '')
+  if (patch.linkUrl !== undefined) m.linkUrl = String(patch.linkUrl || '')
   m.updatedAt = todayStr()
   syncInlineBiLinks(state, 'memo', m.id, m.markdown)
   syncAchievements(state)

@@ -240,6 +240,9 @@ export class Workspace {
       targetSpaceId: patch.targetSpaceId || null,
       panelKind: patch.panelKind || null,
       cardKind: patch.cardKind || null,
+      // v3.1.0：面板卡筛选标签 / 收藏封面墙模式
+      filterTag: patch.filterTag || '',
+      coverMode: patch.coverMode || 'list',
       cardData: patch.cardData || null,
       text: patch.text || '',
       stackId: patch.stackId || null,
@@ -387,6 +390,8 @@ export class Workspace {
         color: n.color,
         panelKind: n.panelKind,
         cardKind: n.cardKind,
+        filterTag: n.filterTag || '',
+        coverMode: n.coverMode || 'list',
         cardData: n.cardData ? JSON.parse(JSON.stringify(n.cardData)) : null,
         text: n.text,
         silent: true

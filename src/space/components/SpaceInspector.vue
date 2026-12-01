@@ -188,6 +188,21 @@ function applySpacing() {
             <label class="field"><span>高度</span><input type="number" :value="Math.round(node.h)" min="64" max="900" @change="updateNode({ h: Math.max(64, Number($event.target.value) || node.h) })" /></label>
           </div>
 
+          <!-- v3.1.0：面板卡预置筛选 + 收藏封面墙 -->
+          <div v-if="node && node.kind === 'panel'" class="label-row"><span>面板筛选</span></div>
+          <div v-if="node && node.kind === 'panel'" class="field-grid">
+            <label class="field"><span>筛选标签</span>
+              <input type="text" :value="node.filterTag || ''" placeholder="留空=全部"
+                @change="updateNode({ filterTag: $event.target.value.trim() })" />
+            </label>
+            <label class="field" v-if="node.panelKind === 'collections'"><span>显示模式</span>
+              <select :value="node.coverMode || 'list'" @change="updateNode({ coverMode: $event.target.value })">
+                <option value="list">列表</option>
+                <option value="grid">封面墙</option>
+              </select>
+            </label>
+          </div>
+
           <div class="label-row"><span>颜色</span><button class="link" @click="smartColor">智能配色</button></div>
           <div class="swatches">
             <button v-for="c in palette.colors" :key="c" class="swatch" :class="{ on: node && node.color === c }" :style="{ background: c }" @click="applyNodeColor(c)"></button>

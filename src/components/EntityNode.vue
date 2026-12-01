@@ -472,7 +472,7 @@ const gameData = computed(() => {
 
       <!-- 数据面板（模块二：原数据中心看板搬到画布）；地图卡默认整卡拖动，由卡内锁按钮切换地图交互 -->
       <div v-else-if="node.type === 'panel'" class="nb-panel">
-        <CanvasPanelNode :kind="node.panelKind" />
+        <CanvasPanelNode :kind="node.panelKind" :filter-tag="node.filterTag || ''" :cover-mode="node.coverMode || 'list'" />
       </div>
 
       <!-- 卡片矩阵（17 种画布原生卡片） -->
