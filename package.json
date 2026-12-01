@@ -1,7 +1,7 @@
 {
   "name": "earthonline-web",
   "private": true,
-  "version": "3.0.1",
+  "version": "3.1.0",
   "type": "module",
   "main": "electron/main.cjs",
   "description": "地球Online Web 端 — Vite + Vue 3 + Pinia 重构版 (Glassmorphism PWA)",
@@ -11,6 +11,7 @@
     "preview": "vite preview --port 4173",
     "start": "node server.cjs",
     "desktop": "electron .",
+    "build:desktop": "npm run build && electron-builder --config electron-builder.json --win portable",
     "icons": "node tools/gen_icons.mjs",
     "predeploy": "vite build && node -e \"const fs=require('fs');fs.rmSync('webroot',{recursive:true,force:true});fs.cpSync('dist','webroot',{recursive:true})\"",
     "icons:map": "node tools/gen_icon_map.mjs"
