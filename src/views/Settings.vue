@@ -10,6 +10,7 @@ import { testConnection, pushBackup, pullBackup, mergeBackup, remoteIsNewer, DEF
 import ws from '../space/spaceInstance.js'
 import { loadCloudConfig, saveCloudConfig, cloudRegister, cloudSendCode, cloudVerifyEmail, cloudResetPassword, cloudLogin, cloudLogout, cloudSyncNow, cloudHealth } from '../lib/cloud.js'
 import { importBillToLedger, importMarkdownToNotes } from '../services/DataImporter.js'
+import { exportMarkdown } from '../lib/mdExport.js'
 import Icon from '../components/Icon.vue'
 import GlassUploader from '../components/GlassUploader.vue'
 import AvatarCropper from '../components/AvatarCropper.vue'
@@ -438,6 +439,18 @@ async function onRefreshStorage() {
   await store.refreshStorage()
   store.showToast('存储状态已刷新')
 }
+// v3.1.0 第⑧项：导出 .md 逃生门（Obsidian 兼容）
+const mdExporting = ref(false)
+async function onExportMarkdown() {
+  mdExporting.value = true
+  try {
+    const r = await exportMarkdown(store.data)
+    if (r === 'zip') store.showToast('浏览器不支持目录写入，已下载 zip（解压即用 Obsidian 打开）')
+    else if (r === 'dir') store.showToast('已导出 .md 到所选文件夹')
+  } catch (e) { store.showToast('导出失败：' + (e.message || e)) }
+  finally { mdExporting.value = false }
+}
+
 async function onPersistStorage() {
   const ok = await store.persistStorage()
   store.showToast(ok ? '已开启持久化存储，数据不易被系统清理' : '浏览器未授予持久化存储（安装为应用后再试）')
@@ -734,7 +747,15 @@ async function hardReset() {
                   <div class="st-v">{{ fmtBytes(store.storageInfo.usage) }}<span class="st-n">{{ store.storageInfo.quota ? fmtBytes(store.storageInfo.quota) : '未知' }}</span></div>
                 </div>
               </div>
-              <div class="st-bar"><i :style="{ width: storageUsedPct + '%' }" :class="{ warn: storageUsedPct >= 80 }"></i></div>
+              <div class="st-bar"><i :style="{ width: storageUsedPct + '%' }" :class="{ warn: storageUsedPct >= 80 || store.storageInfo.usage >= 4 * 1024 * 1024 }"></i></div>
+              <div v-if="store.storageInfo.usage >= 4 * 1024 * 1024" class="st-tag bad" style="margin-top:8px">
+                存档已接近 4MB 上限，建议导出备份或清理照片/附件
+              </div>
+              <div class="row" style="gap:6px;margin-top:10px">
+                <button class="btn sm ghost" @click="onExportMarkdown" :disabled="mdExporting">
+                  <Icon name="note" :size="13" /> {{ mdExporting ? '导出中…' : '导出 .md（Obsidian）' }}
+                </button>
+              </div>
               <div class="st-foot">
                 <span class="st-tag" :class="{ bad: !store.storageInfo.ok }">
                   {{ store.storageInfo.ok ? '保存正常' : '保存失败：' + (store.storageInfo.error || '未知') }}

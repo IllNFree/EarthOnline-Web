@@ -12,7 +12,20 @@ const searchInputEl = ref(null)
 const resultCount = computed(() => store.searchResults.reduce((n, g) => n + g.items.length, 0))
 
 function closeSearch() { emit('close') }
-function goResult(route) { emit('go', route); closeSearch() }
+function goResult(g, it) {
+  // v3.1.0 第⑩项：空间结果直达（跳过路由，直接切当前空间）
+  if (g.type === 'space') {
+    const gSpace = window.__eoSpace
+    if (gSpace && gSpace.ws && gSpace.ws.setSpace(it.id)) {
+      gSpace.ws.touch && gSpace.ws.touch('space:search')
+      store.showToast('已进入空间：' + it.title)
+    }
+    closeSearch()
+    return
+  }
+  emit('go', g.route)
+  closeSearch()
+}
 
 // 弹窗打开时自动聚焦输入框
 watchEffect(async () => {
@@ -30,7 +43,7 @@ watchEffect(async () => {
       <div class="search-panel glass glass-strong">
         <div class="search-field">
           <Icon name="search" :size="18" />
-          <input id="eo-global-search" v-model="store.searchQuery" placeholder="搜索任务 / 物品 / 收藏 / 笔记 / 足迹 / 成就" />
+          <input id="eo-global-search" v-model="store.searchQuery" placeholder="搜索任务 / 物品 / 收藏 / 笔记 / 足迹 / 成就 / 空间" />
           <button class="ghost-btn" @click="closeSearch"><Icon name="x" :size="16" /></button>
         </div>
         <div class="search-body">
@@ -38,7 +51,7 @@ watchEffect(async () => {
           <template v-else>
             <div v-for="g in store.searchResults" :key="g.type" class="search-group">
               <div class="search-group__title"><Icon :name="g.icon" :size="14" /> {{ g.label }} · {{ g.items.length }}</div>
-              <button v-for="it in g.items" :key="it.id" class="search-item" @click="goResult(g.route)">
+              <button v-for="it in g.items" :key="it.id" class="search-item" @click="goResult(g, it)">
                 <span style="font-weight:600">{{ it.title }}</span>
                 <span class="muted" style="font-size:12px">{{ it.sub }}</span>
               </button>

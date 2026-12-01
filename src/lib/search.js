@@ -5,10 +5,11 @@ import { ACHIEVEMENTS } from './achievements.js'
 const LIMIT = 8
 const ROUTE = {
   task: '/tasks', item: '/backpack', collection: '/backpack',
-  memo: '/notes', achievement: '/achievements', location: '/map'
+  memo: '/notes', achievement: '/achievements', location: '/map',
+  space: '/'
 }
-const ICON = { task: 'tasks', item: 'backpack', collection: 'star', memo: 'note', achievement: 'trophy', location: 'map-pin' }
-const LABEL = { task: '任务', item: '物品', collection: '收藏', memo: '笔记', achievement: '成就', location: '足迹' }
+const ICON = { task: 'tasks', item: 'backpack', collection: 'star', memo: 'note', achievement: 'trophy', location: 'map-pin', space: 'folder' }
+const LABEL = { task: '任务', item: '物品', collection: '收藏', memo: '笔记', achievement: '成就', location: '足迹', space: '空间' }
 
 function norm(s) { return String(s || '').toLowerCase() }
 
@@ -47,6 +48,12 @@ export function searchAll(state, query) {
   push('achievement', ACHIEVEMENTS.filter((a) => unlocked.has(a.key))
     .filter((a) => norm(a.title + ' ' + a.desc).indexOf(q) >= 0)
     .map((a) => ({ id: a.key, title: a.title, sub: a.desc })))
+
+  // v3.1.0 第⑩项：空间直达（searchAll 收到的 state 是 Pinia data，spaces 直接挂载）
+  const spaces = state.spaces || {}
+  push('space', Object.keys(spaces)
+    .filter((id) => !spaces[id].deletedAt && norm(spaces[id].name).indexOf(q) >= 0)
+    .map((id) => ({ id, title: spaces[id].name, sub: '空间 · 直达' })))
 
   return groups
 }
