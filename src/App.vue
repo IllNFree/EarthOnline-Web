@@ -65,6 +65,8 @@ drop.onFiles((files) => {
 })
 // 双模式自适应：≥900px = 电脑网站（侧边栏），<900px = 手机 PWA（底部悬浮导航）
 const isDesktop = useMediaQuery('(min-width: 900px)')
+// 桌面壳（Electron）判定：preload 暴露 window.eoDesktop.isDesktop；网页版为 false
+const isElectronShell = !!(window.eoDesktop && window.eoDesktop.isDesktop)
 // 模块五：FAB 自适应 —— 宽屏（≥1024px）/ 横屏隐藏，移动端 / 竖屏窄屏显示（触控可达）
 const isWide = useMediaQuery('(min-width: 1024px)')
 const isPortrait = useMediaQuery('(orientation: portrait)')
@@ -254,6 +256,16 @@ function onSwipeEnd(e) {
   if (t && t.clientX - swipeX > 60 && Math.abs(t.clientY - swipeY) < 60) sideDrawerOpen.value = true
 }
 onMounted(() => {
+  // 桌面端：根节点标记（CSS 据此预留标题栏高度）+ overlay 按钮配色跟随亮/暗主题
+  if (isElectronShell) {
+    document.documentElement.classList.add('eo-desktop')
+    const applyOverlay = () => {
+      const dark = document.documentElement.getAttribute('data-theme') === 'dark'
+      try { window.eoDesktop.setTitleBarOverlay(dark ? { color: '#1B1A18', symbolColor: '#E8E6E1' } : { color: '#FAF8F3', symbolColor: '#2C2C2C' }) } catch (e) { /* 网页版无此能力 */ }
+    }
+    applyOverlay()
+    new MutationObserver(applyOverlay).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  }
   window.addEventListener('touchstart', onSwipeStart, { passive: true })
   window.addEventListener('touchend', onSwipeEnd, { passive: true })
   // 无后端跨设备同步：启动时从 WebDAV 拉一次，仅当远端比本地新才落库（含画布快照）
@@ -332,6 +344,11 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <!-- 桌面端无边框标题栏：拖拽移动窗口；右上角窗口控制按钮由系统 overlay 绘制 -->
+  <div v-if="isElectronShell" class="eo-titlebar">
+    <span class="eo-titlebar__name">地球Online</span>
+  </div>
+
   <div v-if="wallStyle" class="wallpaper" :style="wallStyle" aria-hidden="true"></div>
 
   <!-- 电脑网站模式：左侧固定垂直导航栏（≥900px）——贴死最左侧、通高、无品牌块，主菜单顶格 -->
@@ -492,6 +509,13 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* 桌面端无边框标题栏（元素在本组件模板内）：拖拽移动窗口；右上角窗口控制按钮由系统 overlay 绘制 */
+.eo-titlebar {
+  position: fixed; top: 0; left: 0; right: 0; height: 34px; z-index: 90;
+  display: flex; align-items: center; padding: 0 14px;
+  -webkit-app-region: drag; user-select: none; cursor: default;
+}
+.eo-titlebar__name { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: var(--eo-ink-soft); opacity: .65; }
 .ghost-btn { color: var(--eo-ink-soft); display: inline-flex; padding: 4px; opacity: .92; }
 .ghost-btn:active { opacity: .6; }
 
@@ -529,32 +553,8 @@ onUnmounted(() => {
 .netbar-enter-active, .netbar-leave-active { transition: opacity .22s ease, transform .22s ease; }
 .netbar-enter-from, .netbar-leave-to { opacity: 0; transform: translateY(-8px); }
 
-/* ---- 全局搜索面板 ---- */
-.search-mask {
-  position: fixed; inset: 0; z-index: 70;
-  background: rgba(28, 28, 27, .34); backdrop-filter: blur(6px);
-  display: flex; justify-content: center; padding: 10vh 14px 24px;
-}
-.search-panel {
-  width: 100%; max-width: 560px; max-height: 74vh;
-  display: flex; flex-direction: column; overflow: hidden;
-  border-radius: var(--eo-radius);
-}
-.search-field { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--eo-glass-border); }
-.search-field input { flex: 1; min-width: 0; border: none; background: transparent; font-size: 15px; outline: none; }
-.search-body { overflow-y: auto; padding: 8px 10px 14px; }
-.search-group { margin-bottom: 10px; }
-.search-group__title {
-  display: flex; align-items: center; gap: 6px;
-  padding: 6px 8px; font-size: 11px; font-weight: 700; letter-spacing: .08em;
-  color: var(--eo-primary-deep);
-}
-.search-item {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
-  width: 100%; padding: 9px 12px; border-radius: 12px; text-align: left;
-  transition: background .16s ease, transform .16s ease;
-}
-.search-item:hover { transform: translateY(var(--eo-lift)); box-shadow: var(--eo-shadow-lift); opacity: 1; }
+/* ---- 全局搜索面板样式已迁至 GlobalSearchPanel.vue（scoped）——
+   原写在本文档 scoped 块中，子组件内部元素匹配不上父作用域导致样式失效 ---- */
 
 /* 顶栏移除后：全局搜索入口下沉到侧边栏（保持原生 Haze 液态玻璃质感） */
 .side-search {
@@ -662,4 +662,14 @@ onUnmounted(() => {
 @media (max-width: 899px) and (orientation: portrait) {
   .quick-fab { right: 84px !important; bottom: calc(env(safe-area-inset-bottom, 0px) + 92px) !important; }
 }
+</style>
+
+<style>
+/* ---- 桌面端（Electron）全局适配：窗口顶部预留系统标题栏高度 ----
+   网页版 --eo-titlebar-h = 0px，一切如旧；桌面端 34px，贴顶元素统一下移 */
+:root { --eo-titlebar-h: 0px; }
+html.eo-desktop { --eo-titlebar-h: 34px; }
+html.eo-desktop .sidebar { top: var(--eo-titlebar-h); }
+html.eo-desktop .route-wrap { top: var(--eo-titlebar-h); }
+html.eo-desktop .offline-bar { top: calc(8px + var(--eo-titlebar-h)); }
 </style>

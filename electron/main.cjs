@@ -72,6 +72,14 @@ function createWindow() {
     backgroundColor: '#F4F2EE',
     autoHideMenuBar: true,
     title: '地球Online',
+    // 无边框：隐藏系统标题栏，窗口控制按钮（最小化/最大化/关闭）由系统 overlay 绘制；
+    // 拖拽区由前端 .eo-titlebar（-webkit-app-region: drag）承担，overlay 配色随主题由渲染层 IPC 更新
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#FAF8F3',
+      symbolColor: '#2C2C2C',
+      height: 34
+    },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -132,6 +140,15 @@ app.whenReady().then(() => {
 
   ipcMain.handle('eo:open-external', async (evt, p) => {
     if (typeof p === 'string' && path.isAbsolute(p)) shell.openPath(p)
+    return true
+  })
+
+  // overlay 窗口控制按钮配色随主题切换（亮/暗）
+  ipcMain.handle('eo:set-titlebar-overlay', (evt, opts) => {
+    const w = BrowserWindow.fromWebContents(evt.sender)
+    if (w && opts && typeof opts === 'object') {
+      try { w.setTitleBarOverlay({ color: opts.color, symbolColor: opts.symbolColor }) } catch (e) { /* 非支持平台静默 */ }
+    }
     return true
   })
 

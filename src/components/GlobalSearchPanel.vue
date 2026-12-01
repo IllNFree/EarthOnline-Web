@@ -50,3 +50,33 @@ watchEffect(async () => {
     </div>
   </transition>
 </template>
+
+<!-- 样式必须随组件走（scoped）：此前写在 App.vue 的 scoped 块里，
+     子组件内部元素匹配不上父作用域 → 面板宽度/max-height/输入框样式全部失效（桌面端瘦条 bug 根因） -->
+<style scoped>
+.search-mask {
+  position: fixed; top: var(--eo-titlebar-h, 0px); left: 0; right: 0; bottom: 0; z-index: 70;
+  background: rgba(28, 28, 27, .34); backdrop-filter: blur(6px);
+  display: flex; justify-content: center; padding: 10vh 14px 24px;
+}
+.search-panel {
+  width: 100%; max-width: 560px; max-height: 74vh;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: var(--eo-radius);
+}
+.search-field { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--eo-glass-border); }
+.search-field input { flex: 1; min-width: 0; border: none; background: transparent; font-size: 15px; outline: none; }
+.search-body { overflow-y: auto; padding: 8px 10px 14px; }
+.search-group { margin-bottom: 10px; }
+.search-group__title {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px; font-size: 11px; font-weight: 700; letter-spacing: .08em;
+  color: var(--eo-primary-deep);
+}
+.search-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  width: 100%; padding: 9px 12px; border-radius: 12px; text-align: left;
+  transition: background .16s ease, transform .16s ease;
+}
+.search-item:hover { transform: translateY(var(--eo-lift)); box-shadow: var(--eo-shadow-lift); opacity: 1; }
+</style>

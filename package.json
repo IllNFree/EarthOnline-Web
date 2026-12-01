@@ -37,9 +37,13 @@
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
     "electron": "^33.2.0",
+    "electron-builder": "^26.18.0",
     "puppeteer-core": "^23.11.1",
     "sharp": "^0.35.5",
     "vite": "^6.0.5",
     "vite-plugin-pwa": "^0.21.1"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true
   }
 }

@@ -1,0 +1,24 @@
+{
+  "appId": "com.earthonline.web",
+  "productName": "地球Online",
+  "copyright": "地球Online",
+  "directories": {
+    "output": "release",
+    "buildResources": "icons"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json"
+  ],
+  "win": {
+    "target": ["portable"],
+    "icon": "icons/icon-512.png",
+    "artifactName": "地球Online-${version}-便携版.${ext}"
+  },
+  "portable": {
+    "artifactName": "地球Online-${version}-便携版.exe"
+  },
+  "compression": "normal",
+  "asar": true
+}
