@@ -8,6 +8,7 @@ import { cardMeta } from '../lib/cardMatrix.js'
 import { getCanvasPlayer, getActiveAudioKey, setActiveAudioKey } from '../lib/audioPlayer.js'
 import { loadPlaylist } from '../lib/meting.js'
 import { useAppStore } from '../stores/app.js'
+import { usePreview } from '../stores/preview.js'
 import Icon from './Icon.vue'
 import MarkdownView from './MarkdownView.vue'
 import GlassBottomSheet from './GlassBottomSheet.vue'
@@ -36,6 +37,52 @@ const d = computed(() => {
 })
 const meta = computed(() => cardMeta(props.node.cardKind) || { label: '卡片' })
 const kind = computed(() => props.node.cardKind)
+
+// ---- 记录卡（cardKind:'entity'）：绑定一条业务记录，卡面直接显示状态，点击就地预览 ----
+const previewApi = usePreview()
+const entityRec = computed(() => {
+  void props.rev
+  const ref = props.node.entityRef
+  if (!ref || !ref.id) return null
+  const dd = store.data
+  const pick = (arr) => (Array.isArray(arr) ? arr : []).find((x) => x && String(x.id) === String(ref.id) && !x.deletedAt)
+  if (ref.type === 'task') return pick(dd.tasks)
+  if (ref.type === 'item') return pick(dd.items)
+  if (ref.type === 'collection') return pick(dd.collections)
+  if (ref.type === 'ledger') return pick(dd.ledger && dd.ledger.records)
+  if (ref.type === 'memo') return pick(dd.memos)
+  return null
+})
+const entityInfo = computed(() => {
+  const r = entityRec.value
+  const t = (props.node.entityRef && props.node.entityRef.type) || ''
+  if (!r) return { title: '', sub: '', tags: [], icon: 'note', kindLabel: '' }
+  const tags = Array.isArray(r.tags) ? r.tags.filter(Boolean)
+    : (typeof r.tags === 'string' ? r.tags.split(/[,，\s]+/).filter(Boolean) : [])
+  if (t === 'task') {
+    const done = r.status === 'done' || r.done
+    return {
+      title: r.title || '未命名任务',
+      sub: (done ? '已完成' : (r.dueDate ? '截止 ' + String(r.dueDate).slice(0, 10) : '进行中')),
+      tags, icon: done ? 'checklist' : 'tasks', kindLabel: r.taskKind === 'todo' ? '待办' : '任务'
+    }
+  }
+  if (t === 'item') {
+    return { title: r.name || '未命名物品', sub: (r.category || '未分类') + ' · ×' + (Number(r.count) || 1), tags, icon: 'backpack', kindLabel: '物品' }
+  }
+  if (t === 'collection') {
+    return { title: r.title || '未命名收藏', sub: r.content || '未填写备注', tags, icon: 'star', kindLabel: '收藏' }
+  }
+  if (t === 'ledger') {
+    return { title: (r.type === 'income' ? '收入 ' : '支出 ') + (r.amount ?? 0) + ' 元', sub: (r.category || '其他') + ' · ' + (r.date || ''), tags, icon: 'wallet', kindLabel: '记账' }
+  }
+  return { title: r.title || '记录', sub: '', tags, icon: 'note', kindLabel: '' }
+})
+function openEntityPreview() {
+  const ref = props.node.entityRef
+  if (!ref || !ref.id) return
+  try { previewApi.open(ref.type, ref.id) } catch (e) { /* 预览不可用时静默 */ }
+}
 
 // ---- 音频：黑胶播放控制（开源 makenoise 播放器 / 底层 Howler.js） ----
 const playing = ref(false)
@@ -589,8 +636,27 @@ function openFav() { favOpen.value = true; listOpen.value = false }
 
 <template>
   <div class="cb" :class="'cb-' + kind">
+    <!-- 记录卡：单条任务 / 待办 / 物品 / 收藏 / 记账，点击打开就地预览 -->
+    <div v-if="kind === 'entity'" class="cb-entity" @click.stop="openEntityPreview">
+      <template v-if="entityRec">
+        <span class="cb-entity__ico"><Icon :name="entityInfo.icon" :size="17" /></span>
+        <div class="cb-entity__main">
+          <span class="cb-entity__t">{{ entityInfo.title }}</span>
+          <span class="cb-entity__s">{{ entityInfo.sub }}</span>
+          <span v-if="entityInfo.tags.length" class="cb-entity__tags">
+            <i v-for="t in entityInfo.tags.slice(0, 4)" :key="t">{{ t }}</i>
+          </span>
+        </div>
+        <span v-if="entityInfo.kindLabel" class="cb-entity__kind">{{ entityInfo.kindLabel }}</span>
+      </template>
+      <div v-else class="cb-entity__empty">
+        <Icon name="trash" :size="18" />
+        <span>记录已删除</span>
+      </div>
+    </div>
+
     <!-- 便利贴卡片 -->
-    <div v-if="kind === 'note'" class="cb-text">
+    <div v-else-if="kind === 'note'" class="cb-text">
       <div class="cb-md"><MarkdownView :text="d.markdown || d.text || '…'" /></div>
     </div>
 
@@ -618,7 +684,7 @@ function openFav() { favOpen.value = true; listOpen.value = false }
       <div v-if="docBody" class="cb-doc__body" @wheel.stop>{{ docBody }}</div>
       <div v-else class="cb-doc__empty">
         <Icon name="file" :size="22" />
-        <span>双击卡片 → 卡片设置里编辑正文</span>
+        <span>双击卡片放大编辑正文</span>
       </div>
     </div>
 
@@ -788,9 +854,9 @@ function openFav() { favOpen.value = true; listOpen.value = false }
 
 <style scoped>
 .cb { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--ink, #2C2C2C); }
-.cb-text { overflow: hidden; }
-.cb-md { white-space: pre-wrap; line-height: 1.5; font-size: 12px; color: var(--ink-2, #86868B); }
-.cb-md :deep(.md) { font-size: 12px; line-height: 1.5; color: var(--ink-2, #86868B); }
+.cb-text { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; }
+.cb-md { white-space: pre-wrap; line-height: 1.5; font-size: clamp(10.5px, 3cqw, 14px); color: var(--ink-2, #86868B); }
+.cb-md :deep(.md) { font-size: clamp(10.5px, 3cqw, 14px); line-height: 1.5; color: var(--ink-2, #86868B); }
 .cb-md :deep(h1), .cb-md :deep(h2), .cb-md :deep(h3) { font-size: 13px; margin: 2px 0 6px; }
 
 /* ---- 时钟：日期顶 / 超大 24h 时间 + 双圆点冒号 / 农历底 ---- */
@@ -1032,4 +1098,18 @@ function openFav() { favOpen.value = true; listOpen.value = false }
   display: flex; align-items: center; justify-content: center;
 }
 .cb-lightbox__x:hover { background: rgba(255, 255, 255, .28); }
+/* ---- 记录卡（单条业务记录） ---- */
+.cb-entity { display: flex; align-items: flex-start; gap: 10px; padding: 14px; height: 100%; box-sizing: border-box; overflow: auto; cursor: pointer; }
+.cb-entity__ico {
+  width: 30px; height: 30px; border-radius: 9px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .055); color: var(--ink, #2C2C2C);
+}
+.cb-entity__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.cb-entity__t { font-size: 13.5px; font-weight: 700; line-height: 1.35; color: var(--ink, #2C2C2C); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cb-entity__s { font-size: 10.5px; line-height: 1.4; color: var(--ink-2, #6B6862); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
+.cb-entity__tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+.cb-entity__tags i { font-style: normal; font-size: 9.5px; line-height: 1.6; padding: 0 7px; border-radius: 99px; background: rgba(0, 0, 0, .06); color: var(--ink-2, #6B6862); }
+.cb-entity__kind { flex: none; font-size: 9.5px; color: var(--ink-3, var(--ink-2, #8A867E)); }
+.cb-entity__empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 100%; font-size: 11px; color: var(--ink-2, #6B6862); }
 </style>

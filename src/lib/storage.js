@@ -26,6 +26,20 @@ const stats = { mainBytes: 0, mediaBytes: 0, mediaCount: 0, at: 0, ok: true, err
 const savedMedia = new Map()
 export const lastStats = stats
 
+// ---------- 多档案命名空间（v3.1.3）----------
+// 默认档案「default」沿用旧键 earth_data，零迁移、零数据风险；
+// 新档案写 eo_state:<id>，图片等二进制在 blobs 仓加 profile:<id>| 前缀隔离。
+let nsKey = STORAGE_KEY
+let mediaTag = ''
+export function setStorageNamespace(key, tag) {
+  nsKey = key || STORAGE_KEY
+  mediaTag = tag || ''
+}
+function mediaKey(prefix, id) {
+  const base = prefix + ':' + id
+  return mediaTag ? mediaTag + base : base
+}
+
 function openIDB() {
   return new Promise((resolve) => {
     if (typeof indexedDB === 'undefined') return resolve(null)
@@ -123,14 +137,14 @@ function eachMedia(state, fn) {
       if (!x || typeof x !== 'object') return
       const v = x[field]
       if (typeof v !== 'string' || !v) return
-      fn(x, field, prefix + ':' + x.id)
+      fn(x, field, mediaKey(prefix, x.id))
     })
   }
   walk(state.photos, 'dataUrl', 'photo')
   walk(state.items, 'cover', 'item')
   walk(state.collections, 'cover', 'col')
-  if (state.profile && state.profile.avatarData) fn(state.profile, 'avatarData', 'profile:avatar')
-  if (typeof state.wallpaper === 'string' && state.wallpaper) fn(state, 'wallpaper', 'state:wallpaper')
+  if (state.profile && state.profile.avatarData) fn(state.profile, 'avatarData', mediaKey('profile', 'avatar'))
+  if (typeof state.wallpaper === 'string' && state.wallpaper) fn(state, 'wallpaper', mediaKey('state', 'wallpaper'))
 }
 
 /** 读取：把存档里的 blob 令牌回填成 dataURL（内存里始终拿到可直接渲染的字符串） */
@@ -168,7 +182,7 @@ async function stripAndSave(obj) {
     // 降级路径没有独立二进制仓：媒体继续内联，保证不丢图
     try {
       const text = JSON.stringify(clone)
-      localStorage.setItem(LS_PREFIX + STORAGE_KEY, text)
+      localStorage.setItem(LS_PREFIX + nsKey, text)
       Object.assign(stats, { mainBytes: text.length, mediaBytes: 0, mediaCount: 0, at: Date.now(), ok: true, error: '' })
       return { ok: true, bytes: text.length }
     } catch (e) {
@@ -191,7 +205,7 @@ async function stripAndSave(obj) {
     if (errorHandler) { try { errorHandler(failed) } catch (_) {} }
     return { ok: false, error: failed }
   }
-  const ok = await idbPut(STORAGE_KEY, clone)
+  const ok = await idbPut(nsKey, clone)
   if (!ok) {
     const msg = '存档写入失败（存储空间可能已满，请先导出备份）'
     Object.assign(stats, { at: Date.now(), ok: false, error: msg })
@@ -209,8 +223,10 @@ async function pruneMedia(clone) {
     const alive = new Set()
     eachMedia(clone, (o, field, key) => alive.add(key))
     const keys = await idbKeys(BLOB_STORE)
+    // 只清理当前档案命名空间的孤儿，避免误删其他档案的图片
+    const mine = (k) => (mediaTag ? String(k).indexOf(mediaTag) === 0 : String(k).indexOf('|') === -1)
     for (const k of keys) {
-      if (!alive.has(k)) await idbDel(k, BLOB_STORE)
+      if (mine(k) && !alive.has(k)) await idbDel(k, BLOB_STORE)
     }
   } catch (e) { /* 清理失败不影响主流程 */ }
 }
@@ -219,11 +235,11 @@ export async function loadRaw() {
   await init()
   if (usingFallback) {
     try {
-      const v = localStorage.getItem(LS_PREFIX + STORAGE_KEY)
+      const v = localStorage.getItem(LS_PREFIX + nsKey)
       return v ? JSON.parse(v) : null
     } catch (e) { return null }
   }
-  const v = await idbGet(STORAGE_KEY)
+  const v = await idbGet(nsKey)
   if (v === undefined || v === null) return null
   return hydrate(v)
 }
@@ -243,12 +259,24 @@ export async function saveState(state) {
 }
 export async function resetAll() {
   await init()
-  if (usingFallback) { try { localStorage.removeItem(LS_PREFIX + STORAGE_KEY) } catch (e) {} }
+  if (usingFallback) { try { localStorage.removeItem(LS_PREFIX + nsKey) } catch (e) {} }
   else {
-    await idbDel(STORAGE_KEY)
+    await idbDel(nsKey)
     const keys = await idbKeys(BLOB_STORE)
-    for (const k of keys) await idbDel(k, BLOB_STORE)
+    const mine = (k) => (mediaTag ? String(k).indexOf(mediaTag) === 0 : String(k).indexOf('|') === -1)
+    for (const k of keys) if (mine(k)) await idbDel(k, BLOB_STORE)
   }
+}
+
+/** 永久删除某个档案的存档与图片（默认档案 earth_data 永不物理删除） */
+export async function purgeProfileStorage(key, tag) {
+  await init()
+  if (!key || key === STORAGE_KEY) return
+  if (usingFallback) { try { localStorage.removeItem(LS_PREFIX + key) } catch (e) {} ; return }
+  await idbDel(key)
+  if (!tag) return
+  const keys = await idbKeys(BLOB_STORE)
+  for (const k of keys) if (String(k).indexOf(tag) === 0) await idbDel(k, BLOB_STORE)
 }
 
 // ---------- 观测接口 ----------

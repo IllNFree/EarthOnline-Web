@@ -9,13 +9,17 @@ import {
 
 const props = defineProps({
   points: { type: Array, default: () => [] },
+  // 路线点位（有序）：{ lng, lat }，画出折线
+  route: { type: Array, default: () => [] },
+  // 手绘模式：单击地图追加路线点
+  drawing: { type: Boolean, default: false },
   // 卡片内缩放倍率（1 ~ 2.4），与画布缩放完全独立
   zoom: { type: Number, default: 1 },
   dark: { type: Boolean, default: false },
   // 内部是否可拖拽平移：false 时整个地图指针穿透（无边框地图卡 → 拖拽 = 移动整张卡片）
   interactive: { type: Boolean, default: true }
 })
-const emit = defineEmits(['pick', 'zoom'])
+const emit = defineEmits(['pick', 'zoom', 'draw'])
 
 const rootEl = ref(null)
 const canvasEl = ref(null)
@@ -65,6 +69,41 @@ function recenter(keepZoom) {
   if (!keepZoom && box) baseZoom.value = fitZoom(pts, box.clientWidth, box.clientHeight, 30)
   index = createPointIndex(pts, 2)
   dirty = true
+}
+
+// 视图换算（供点击取经纬度 / 命中点位复用）
+function viewParams(w, h) {
+  const zf = clampZoom(baseZoom.value + Math.log2(Math.max(0.5, props.zoom || 1)))
+  const z = Math.max(3, Math.min(19, Math.floor(zf)))
+  const scale = Math.pow(2, zf - z)
+  const x0 = lngToWorldX(view.lng, z) - w / (2 * scale)
+  const y0 = latToWorldY(view.lat, z) - h / (2 * scale)
+  return { z, scale, x0, y0, zf }
+}
+function screenToLngLat(clientX, clientY) {
+  const box = rootEl.value
+  if (!box) return null
+  const rect = box.getBoundingClientRect()
+  const vp = viewParams(box.clientWidth, box.clientHeight)
+  return {
+    lng: worldXToLng(vp.x0 + (clientX - rect.left) / vp.scale, vp.z),
+    lat: worldYToLat(vp.y0 + (clientY - rect.top) / vp.scale, vp.z)
+  }
+}
+function hitPoint(clientX, clientY) {
+  const box = rootEl.value
+  if (!box) return null
+  const rect = box.getBoundingClientRect()
+  const vp = viewParams(box.clientWidth, box.clientHeight)
+  let best = null
+  let bestD = 18
+  ;(props.points || []).forEach((p) => {
+    const px = (lngToWorldX(p.lng, vp.z) - vp.x0) * vp.scale
+    const py = (latToWorldY(p.lat, vp.z) - vp.y0) * vp.scale
+    const d = Math.hypot(px - (clientX - rect.left), py - (clientY - rect.top))
+    if (d < bestD) { bestD = d; best = p }
+  })
+  return best
 }
 
 function draw() {
@@ -124,6 +163,48 @@ function draw() {
   if (dark) {
     ctx.fillStyle = 'rgba(18, 18, 17, 0.42)'
     ctx.fillRect(0, 0, w, h)
+  }
+
+  // 路线折线（v3.1.5）：按顺序连接手绘/自动生成的点位
+  const route = props.route || []
+  if (route.length >= 1) {
+    const vp = viewParams(w, h)
+    const pts = route.map((p) => ({
+      x: (lngToWorldX(p.lng, vp.z) - vp.x0) * vp.scale,
+      y: (latToWorldY(p.lat, vp.z) - vp.y0) * vp.scale
+    }))
+    if (pts.length >= 2) {
+      // v3.1.6 平滑曲线（二次贝塞尔过中点），避免硬折线
+      ctx.beginPath()
+      ctx.moveTo(pts[0].x, pts[0].y)
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i].x + pts[i + 1].x) / 2
+        const my = (pts[i].y + pts[i + 1].y) / 2
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my)
+      }
+      const last = pts[pts.length - 1]
+      ctx.lineTo(last.x, last.y)
+      ctx.strokeStyle = 'rgba(214, 122, 66, .9)'
+      ctx.lineWidth = 3
+      ctx.lineJoin = 'round'
+      ctx.lineCap = 'round'
+      ctx.setLineDash([])
+      ctx.stroke()
+    }
+    pts.forEach((p, i) => {
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, 3.4, 0, Math.PI * 2)
+      ctx.fillStyle = '#D67A42'
+      ctx.fill()
+      ctx.lineWidth = 1.4
+      ctx.strokeStyle = 'rgba(255,255,255,.95)'
+      ctx.stroke()
+      if (i === 0 || i === pts.length - 1) {
+        ctx.font = '700 8px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+        ctx.fillStyle = 'rgba(214,122,66,.95)'
+        ctx.fillText(i === 0 ? '起' : '终', p.x + 5, p.y - 5)
+      }
+    })
   }
 
   // 点位：空间索引只取视口内的
@@ -191,9 +272,13 @@ function onWheelZoom(e) {
 function onDown(e) {
   if (e.button !== undefined && e.button !== 0) return
   dragging = true
+  const startX = e.clientX
+  const startY = e.clientY
   dragStart = { x: e.clientX, y: e.clientY, lng: view.lng, lat: view.lat }
+  let moved = false
   const move = (ev) => {
     if (!dragging) return
+    if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 5) moved = true
     const box = rootEl.value
     if (!box) return
     const zf = clampZoom(baseZoom.value + Math.log2(Math.max(0.5, props.zoom || 1)))
@@ -206,11 +291,20 @@ function onDown(e) {
     view.lat = worldYToLat(lat0, z)
     dirty = true
   }
-  const up = () => {
+  const up = (ev) => {
     dragging = false
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
     window.removeEventListener('pointercancel', up)
+    // 没有拖动 = 单击：先命中已有目的地，否则在绘制模式下追加路线点
+    if (!moved) {
+      const hit = hitPoint(ev.clientX, ev.clientY)
+      if (hit) { emit('pick', hit); return }
+      if (props.drawing) {
+        const ll = screenToLngLat(ev.clientX, ev.clientY)
+        if (ll) emit('draw', ll)
+      }
+    }
   }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', up)
@@ -262,12 +356,14 @@ onUnmounted(() => {
 })
 
 watch(pointsKey, () => { recenter(false); kick() })
+watch(() => props.route, () => kick(), { deep: true })
+watch(() => props.drawing, () => kick())
 watch(() => props.zoom, (v) => { userZoomed = Number(v || 1) !== 1; kick() })
 watch(() => props.dark, () => kick())
 </script>
 
 <template>
-  <div ref="rootEl" class="tm-root" :class="{ 'tm-dead': !interactive }" @pointerdown.stop="onDown" @wheel="onWheelZoom" @dblclick.stop @click.stop>
+  <div ref="rootEl" class="tm-root" :class="{ 'tm-dead': !interactive, 'tm-draw': drawing && interactive }" @pointerdown.stop="onDown" @wheel="onWheelZoom" @dblclick.stop @click.stop>
     <canvas ref="canvasEl" class="tm-canvas"></canvas>
   </div>
 </template>
@@ -275,6 +371,7 @@ watch(() => props.dark, () => kick())
 <style scoped>
 .tm-root { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; border-radius: inherit; }
 .tm-root:active { cursor: grabbing; }
+.tm-draw, .tm-draw:active { cursor: crosshair; }
 /* 非交互模式（无边框地图卡）：指针完全穿透，拖拽事件交给卡片根节点 → 整卡移动 */
 .tm-dead { pointer-events: none; cursor: default; }
 .tm-canvas { display: block; width: 100%; height: 100%; }

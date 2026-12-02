@@ -1,9 +1,9 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
-import { searchPlaces, mountMap, loadAMap } from '../lib/map.js'
+import { searchPlaces, searchPlacesFallback, reverseCity, mountMap, loadAMap } from '../lib/map.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/GlassBottomSheet.vue'
@@ -105,6 +105,14 @@ onMounted(() => {
   if (mapEl.value) io.observe(mapEl.value)
   // 主页速览「留足迹」直达：自动聚焦搜索框
   if (route.query.add) nextTick(() => pgHead.value && pgHead.value.focus())
+  // 旅行看板点目的地 → /map?focus=<id>：定位到该足迹（地图懒加载就绪后自动居中）
+  if (route.query.focus) {
+    const l = store.live.locations.find((x) => x.id === String(route.query.focus))
+    if (l) {
+      pendingFocus.value = l
+      pick.value = { lng: l.lng, lat: l.lat }
+    }
+  }
 })
 onUnmounted(() => {
   if (io) io.disconnect()
@@ -127,8 +135,30 @@ function onEsc(e) {
     e.preventDefault()
   }
 }
-onMounted(() => document.addEventListener('eo-esc', onEsc))
-onUnmounted(() => document.removeEventListener('eo-esc', onEsc))
+onMounted(() => {
+  document.addEventListener('eo-esc', onEsc)
+  window.addEventListener('resize', placeResults)
+  window.addEventListener('scroll', placeResults, true)
+})
+onUnmounted(() => {
+  document.removeEventListener('eo-esc', onEsc)
+  window.removeEventListener('resize', placeResults)
+  window.removeEventListener('scroll', placeResults, true)
+})
+
+// v3.1.6 结果列表严格对齐搜索框：按搜索框实际位置计算，避免不同屏幕下漂移
+const resultsPos = reactive({ left: 0, top: 0, width: 400 })
+function placeResults() {
+  const host = document.querySelector('.map-head-wrap')
+  if (!host) return
+  const bar = host.querySelector('.search-bar') || host.querySelector('input')
+  if (!bar) return
+  const r = bar.getBoundingClientRect()
+  const width = Math.max(360, Math.round(r.width))
+  resultsPos.left = Math.round(r.left + r.width / 2 - width / 2)
+  resultsPos.top = Math.round(r.bottom + 6)
+  resultsPos.width = width
+}
 
 async function doSearch() {
   if (!query.value.trim()) return
@@ -139,12 +169,40 @@ async function doSearch() {
       .filter((l) => (l.name || '').toLowerCase().includes(q) || (l.tags || []).join(' ').toLowerCase().includes(q) || (l.note || '').toLowerCase().includes(q))
       .map((l) => ({ id: l.id, name: l.name, address: (l.tags || []).join(' / ') || l.note || '', location: { lng: l.lng, lat: l.lat } }))
     searching.value = false
+    placeResults()
     return
   }
   searching.value = true
-  try { results.value = await searchPlaces(query.value) }
-  catch (e) { store.showToast('搜索失败：' + e.message) }
-  finally { searching.value = false }
+  placeResults()
+  const kw = query.value.trim()
+  let list = []
+  try {
+    // 偏向当前视野城市，避免「西湖」命中外地同名地点
+    let city = ''
+    try {
+      if (mapCtl) { const c = mapCtl.getCenter(); city = await reverseCity(c.lng, c.lat) }
+    } catch (e) { /* 取不到城市就全国搜 */ }
+    list = await searchPlaces(kw, city)
+  } catch (e) {
+    try {
+      list = await searchPlacesFallback(kw)
+      if (list.length) store.showToast('主搜索不可用，已切换备用搜索')
+    } catch (e2) { store.showToast('搜索失败：' + e2.message) }
+  }
+  // 主搜索无结果时再兜一次备用源
+  if (!list.length) {
+    try { list = await searchPlacesFallback(kw) } catch (e) { /* ignore */ }
+  }
+  const seen = new Set()
+  results.value = list.filter((r) => {
+    const k = String(r.name) + '|' + String(r.address || '')
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+  if (!results.value.length) store.showToast('没有找到「' + kw + '」，换个写法试试')
+  placeResults()
+  searching.value = false
 }
 // 实时搜索：输入即触发（280ms 防抖），无需按回车；清空立即收起结果
 let searchTimer = null
@@ -212,10 +270,24 @@ async function removeLoc(id) {
   store.deleteLocation(id)
   store.showToast('已移入回收站')
 }
+function retryMap() {
+  loadErr.value = ''
+  initMap()
+}
+
 // 模块三：足迹详情 + 关联内容（双向绑定 + 画布语义连线）
 const showDetail = ref(false)
 const detailLoc = ref(null)
 function openDetail(l) { detailLoc.value = l; showDetail.value = true }
+// 地图 × 旅行联动：表单里一键打「旅行」标签，旅行看板即可汇总该目的地
+const isTravelForm = computed(() => /旅行|trip|travel/i.test(String(form.value.tags || '')))
+function toggleTravelTag() {
+  const parts = String(form.value.tags || '').split(/[,，\s]+/).filter(Boolean)
+  const idx = parts.findIndex((t) => /旅行|trip|travel/i.test(t))
+  if (idx >= 0) parts.splice(idx, 1)
+  else parts.push('旅行')
+  form.value.tags = parts.join(' ')
+}
 const relShow = ref(false)
 const relType = ref('location')
 const relId = ref(null)
@@ -238,23 +310,9 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
           </div>
         </template>
       </PageHeader>
-    </div>
-    <div class="map-stage">
-      <div ref="mapEl" style="width:100%;height:100%;border-radius:18px;overflow:hidden"></div>
-      <!-- 骨架屏：SDK 懒加载 / 首帧渲染期间占位，避免空白闪烁 -->
-      <div v-if="!mapReady && !loadErr" class="map-skeleton">
-        <span class="map-skeleton__ring"></span>
-        <span class="map-skeleton__t">{{ mapLoading ? '地图加载中…' : '地图即将就绪' }}</span>
-      </div>
-      <div v-if="loadErr" class="glass card" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;margin:0">{{ loadErr }}</div>
-      <!-- 缩放条：+ / 滑杆 / −，控制高德地图缩放（独立于足迹数据） -->
-      <div v-if="mapReady" class="map-zoom glass">
-        <button class="map-zoom__btn" title="放大" @click="zoomStep(1)">+</button>
-        <input class="map-zoom__range" type="range" min="3" max="18" step="1" :value="mapZoom" @input="onZoomInput" />
-        <button class="map-zoom__btn" title="缩小" @click="zoomStep(-1)">−</button>
-      </div>
-      <!-- 搜索结果：落在地图内顶部，不遮挡搜索框 -->
-      <div v-if="searching || results.length" class="map-results">
+      <!-- 搜索结果：紧贴搜索框下方（不放进地图内，避免位置漂移） -->
+      <Teleport to="body"><div v-if="searching || results.length" class="map-results"
+        :style="{ left: resultsPos.left + 'px', top: resultsPos.top + 'px', width: resultsPos.width + 'px' }">
         <div class="row between" style="padding:8px 8px 0 14px" v-if="!searching && results.length">
           <span class="muted" style="font-size:12px">搜索结果（{{ results.length }}）</span>
           <button class="ghost-btn" title="关闭" @click="results = []"><Icon name="x" :size="16" /></button>
@@ -267,6 +325,25 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
             <div class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.address }}</div>
           </div>
         </div>
+      </div>
+      </Teleport>
+    </div>
+    <div class="map-stage">
+      <div ref="mapEl" style="width:100%;height:100%;border-radius:18px;overflow:hidden"></div>
+      <!-- 骨架屏：SDK 懒加载 / 首帧渲染期间占位，避免空白闪烁 -->
+      <div v-if="!mapReady && !loadErr" class="map-skeleton">
+        <span class="map-skeleton__ring"></span>
+        <span class="map-skeleton__t">{{ mapLoading ? '地图加载中…' : '地图即将就绪' }}</span>
+      </div>
+      <div v-if="loadErr" class="glass card" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;margin:0">
+        <div style="font-size:14px">{{ loadErr }}</div>
+        <button class="btn sm" @click="retryMap">重试加载</button>
+      </div>
+      <!-- 缩放条：+ / 滑杆 / −，控制高德地图缩放（独立于足迹数据） -->
+      <div v-if="mapReady" class="map-zoom glass">
+        <button class="map-zoom__btn" title="放大" @click="zoomStep(1)">+</button>
+        <input class="map-zoom__range" type="range" min="3" max="18" step="1" :value="mapZoom" @input="onZoomInput" />
+        <button class="map-zoom__btn" title="缩小" @click="zoomStep(-1)">−</button>
       </div>
     </div>
 
@@ -301,7 +378,13 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
       <div class="field"><label>名称</label><input v-model="form.name" /></div>
       <div class="field"><label>日期</label><input type="date" v-model="form.date" /></div>
       <div class="field"><label>备注</label><textarea v-model="form.note"></textarea></div>
-      <div class="field"><label>标签</label><input v-model="form.tags" /></div>
+      <div class="field"><label>标签</label><input v-model="form.tags" placeholder="空格 / 逗号分隔" />
+        <div class="map-tags">
+          <button class="chip" :class="{ on: isTravelForm }" @click="toggleTravelTag">
+            <Icon name="map-pin" :size="12" /> {{ isTravelForm ? '已加入旅行规划' : '标记为旅行目的地' }}
+          </button>
+        </div>
+      </div>
       <button class="btn" style="width:100%" @click="save"><Icon name="map-pin" :size="16" /> {{ editId ? '保存修改' : '保存足迹' }}</button>
     </Modal>
 
@@ -329,9 +412,10 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
 <style scoped>
 .ghost-btn { color: var(--eo-ink-soft); padding: 6px; }
 .map-top { padding: 12px 16px 10px; }
+.map-head-wrap { position: relative; }
 .map-results {
-  position: absolute; left: 0; right: 0; top: 12px; z-index: 6;
-  max-height: 38vh; overflow-y: auto; border-radius: 18px;
+  position: fixed; z-index: 60;
+  max-height: 46vh; overflow-y: auto; border-radius: 16px;
   background: var(--eo-glass-strong); backdrop-filter: blur(20px) saturate(150%);
   -webkit-backdrop-filter: blur(20px) saturate(150%);
   border: 1px solid var(--eo-glass-border); box-shadow: var(--eo-shadow);
@@ -411,4 +495,7 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
 .loc-card__coord { font-size: 11px; color: var(--eo-ink-faint); font-variant-numeric: tabular-nums; }
 .loc-card__acts { display: flex; align-items: center; gap: 0; opacity: .55; transition: opacity .15s ease; }
 .loc-card:hover .loc-card__acts { opacity: 1; }
+.map-tags { display: flex; gap: 6px; margin-top: 8px; }
+.map-tags .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--eo-glass-border); background: var(--eo-chip); color: var(--eo-ink-soft); cursor: pointer; }
+.map-tags .chip.on { background: var(--eo-primary); border-color: var(--eo-primary); color: #fff; }
 </style>

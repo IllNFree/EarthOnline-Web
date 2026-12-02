@@ -95,8 +95,8 @@ function unlockRickroll() {
 <template>
   <div class="page wide">
     <div class="glass card ach-overview">
-      <div class="row between">
-        <div>
+      <div class="row between ach-head">
+        <div class="ach-head-main">
           <div class="ach-big">{{ unlockedCount }} <span class="ach-total">/ {{ ACHIEVEMENTS.length }}</span></div>
           <div class="muted" style="font-size:13px">已解锁成就 · 完成度 {{ pct }}%</div>
         </div>
@@ -168,8 +168,17 @@ function unlockRickroll() {
 </template>
 
 <style scoped>
-.ach-big { font-size: 24px; font-weight: 800; color: var(--eo-ink); }
-.ach-total { font-size: 14px; font-weight: 600; color: var(--eo-ink-soft); }
+/* 数字不截断：flex 让大数与小字各自完整显示，长数字按容器自适应换行 */
+.ach-head { flex-wrap: wrap; gap: 10px; }
+.ach-head-main { min-width: 0; flex: 1 1 auto; }
+.ach-big {
+  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  font-size: clamp(20px, 3.2vw, 26px); line-height: 1.15;
+  font-weight: 800; color: var(--eo-ink);
+  font-variant-numeric: tabular-nums; letter-spacing: -.01em;
+  white-space: normal; overflow: visible;
+}
+.ach-total { font-size: 14px; font-weight: 600; color: var(--eo-ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ach-overview { padding-bottom: 14px; }
 .ach-hint {
   display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding: 8px 10px;
@@ -186,9 +195,10 @@ function unlockRickroll() {
 .ach-name { font-weight: 700; font-size: 14px; color: var(--eo-ink); }
 .ach-cond { font-size: 11px; line-height: 1.5; }
 .ach-date { font-size: 10px; margin-top: 3px; color: var(--eo-ink-soft); }
-.ach-prog { position: relative; height: 16px; margin-top: 6px; border-radius: 99px; background: var(--eo-glass-border); overflow: hidden; }
-.ach-prog i { position: absolute; inset: 0 auto 0 0; background: var(--eo-primary); opacity: .55; }
-.ach-prog span { position: relative; z-index: 1; font-size: 10px; font-weight: 700; line-height: 16px; padding-left: 7px; }
+/* 进度条高度随分数自适应；长分数（12345/99999）不省略、不裁切 */
+.ach-prog { position: relative; min-height: 18px; margin-top: 6px; border-radius: 99px; background: var(--eo-glass-border); overflow: visible; display: flex; align-items: center; }
+.ach-prog i { position: absolute; inset: 0 auto 0 0; background: var(--eo-primary); opacity: .55; border-radius: 99px; }
+.ach-prog span { position: relative; z-index: 1; font-size: 10px; font-weight: 700; line-height: 18px; padding: 0 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 520px) {
   .ach-big { font-size: 20px; }
 }

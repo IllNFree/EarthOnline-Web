@@ -677,23 +677,9 @@ input[type="range"], input[type="checkbox"], input[type="radio"], progress {
     box-shadow: var(--eo-shadow-lift) !important;
     filter: none !important;
   }
-  /* 兜底：所有按钮只用上浮 + 影，禁止缩放、旋转、横向位移；按下回落 1px。
-     例外：卡片内部的密集微控件（日历格子、Todo 勾选圈）保持原地，避免网格内抖动与误触 */
-  button:not(:disabled):not(.mg-cell):not(.pn-check):not(.cal-cell):not(.pn-note-row):not(.pn-photo):not(.pn-cal-view__b):not(.insp-rail) {
-    transition: transform var(--eo-lift-dur) var(--eo-lift-ease),
-      box-shadow var(--eo-lift-dur) var(--eo-lift-ease) !important;
-  }
-  /* 侧边属性面板内不做上浮：指针扫过按钮时整块面板会跟着「抖动 / 下移」，改为就地变色反馈。
-     .insp-rail（右侧竖排「属性面板」入口）本身靠 translateY(-50%) 垂直居中，
-     一旦被 hover 的 transform 覆盖就会向下跳过半个高度，故同样排除 */
-  button:hover:not(:disabled):not(.mg-cell):not(.pn-check):not(.cal-cell):not(.pn-note-row):not(.pn-photo):not(.pn-cal-view__b):not(:is(.inspector, .inspector *)):not(.insp-rail) {
-    transform: translateY(var(--eo-lift)) !important;
-    box-shadow: var(--eo-shadow-lift) !important;
-    filter: none !important;
-  }
-  button:active:not(:disabled):not(.mg-cell):not(.pn-check):not(.cal-cell):not(.pn-note-row):not(.pn-photo):not(.pn-cal-view__b):not(:is(.inspector, .inspector *)):not(.insp-rail) {
-    transform: translateY(-1px) !important;
-  }
+  /* 兜底已收窄：不再对所有 <button> 强制上浮（会带着整张卡片一起抖）。
+     仅上面的具名控件 + 自带样式的 .btn / .add-btn / .ghost-btn-soft / .seg button 生效，
+     页面自定义按钮保持原地反馈，组件也可以用自己的 transform 覆盖。 */
 }
 @media (prefers-reduced-motion: reduce) {
   .chip, .side-item, .btn, .add-btn, .ghost-btn-soft, button,

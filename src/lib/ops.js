@@ -9,7 +9,7 @@ import {
 import { syncAchievements } from './achievements.js'
 import { extractBiLinks } from './bilink.js'
 
-function nowIso() { return new Date().toISOString() }
+export function nowIso() { return new Date().toISOString() }
 // 画布内容原点：左侧不再预留悬浮工具栏宽度（工具栏已移至底部居中胶囊 Dock）
 export const PANEL_ORIGIN_X = 40
 // 网格吸附（与画布 4px 网格对齐）

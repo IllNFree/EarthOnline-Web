@@ -9,6 +9,7 @@ import { initCloudAutoSync } from './lib/cloud.js'
 import { APP_INFO } from './lib/model.js'
 import { builtinEnabled } from './services/builtinPlugins.js'
 import Icon from './components/Icon.vue'
+// v3.1.4 账号拆分：档案切到 Profile.vue，Steam 账号切到 Steam.vue 随插件开关
 import GlassDialog from './components/GlassDialog.vue'
 import GlobalContextMenu from './components/GlobalContextMenu.vue'
 import { openContextMenu } from './composables/useContextMenu.js'
@@ -387,6 +388,7 @@ onUnmounted(() => {
         </span>
         <Icon v-if="!navCollapsed" name="chevron-right" :size="15" class="side-user__go" />
       </button>
+      <!-- v3.1.4 账号入口已移至：档案→个人主页、Steam 账号→Steam 游戏库（随插件开关） -->
     </div>
   </aside>
 

@@ -404,7 +404,8 @@ export class SpaceRenderer {
     // 组合框在元素之下
     Object.values(this.ws.groups).forEach((g) => {
       if (g.spaceId !== this.ws.currentId) return
-      const b = this.ws.groupBounds(g.id)
+      // v3.1.1：虚线框与缩放手柄/命中统一用 groupRect，避免"手柄不在框角上"
+      const b = this.ws.groupRect(g.id)
       if (!b || !this.rectVisible(b, view)) return
       const active = state.activeGroup === g.id
       ctx.save()
@@ -495,7 +496,7 @@ export class SpaceRenderer {
   drawGroupLabels(ctx, state, s, view) {
     Object.values(this.ws.groups).forEach((g) => {
       if (g.spaceId !== this.ws.currentId) return
-      const b = this.ws.groupBounds(g.id)
+      const b = this.ws.groupRect(g.id)
       if (!b || !this.rectVisible(b, view)) return
       const active = state.activeGroup === g.id
       const label = String(g.name || '组')
@@ -517,6 +518,18 @@ export class SpaceRenderer {
       ctx.stroke()
       ctx.fillStyle = isDark() ? (active ? 'rgba(255,255,255,0.82)' : 'rgba(255,255,255,0.58)') : (active ? 'rgba(44,44,44,0.78)' : 'rgba(44,44,44,0.55)')
       ctx.fillText(label, lx + padX, ly + bh - 4 / s)
+      // v3.1.1 选中组画四角缩放手柄
+      if (active) {
+        const r = this.ws.groupRect(g.id)
+        if (r) {
+          const hs = 7 / s
+          const col = isDark() ? 'rgba(255,255,255,0.85)' : 'rgba(44,44,44,0.78)'
+          ;[[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].forEach(([cx, cy]) => {
+            ctx.fillStyle = col
+            ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs)
+          })
+        }
+      }
       ctx.restore()
     })
   }

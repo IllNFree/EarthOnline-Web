@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
@@ -36,6 +36,13 @@ const shownNotes = computed(() => {
   if (!q) return notes.value
   return notes.value.filter((m) => (m.title || '').toLowerCase().includes(q) || (m.tags || []).join(' ').toLowerCase().includes(q) || (m.markdown || '').toLowerCase().includes(q))
 })
+// 长列表分批渲染：首屏 24 篇，其余「加载更多」
+const PAGE = 24
+const visibleCount = ref(PAGE)
+const pagedNotes = computed(() => shownNotes.value.slice(0, visibleCount.value))
+const hasMoreNotes = computed(() => shownNotes.value.length > visibleCount.value)
+function loadMore() { visibleCount.value += PAGE }
+watch(kw, () => { visibleCount.value = PAGE })
 
 function exec(cmd) { document.execCommand(cmd, false, null); editorRef.value && editorRef.value.focus() }
 // 真·复选框：插入标准 input[type=checkbox]，点击打勾/取消；无选区时只插空复选框，不插占位文字
@@ -118,18 +125,21 @@ function onEditorInput() {
         <button class="add-btn" @click="openNew"><Icon name="plus" :size="16" /> 写笔记</button>
       </template>
     </PageHeader>
-    <div class="cols-2">
-    <div v-for="m in shownNotes" :key="m.id" class="glass list-item" @click="openEdit(m)">
-      <span class="avatar"><Icon name="note" :size="22" /></span>
-      <div style="flex:1;min-width:0">
-        <div style="font-weight:600">{{ m.title }}</div>
-        <div class="row wrap" style="gap:6px;margin-top:4px" v-if="(m.tags || []).length">
-          <span v-for="t in (m.tags || [])" :key="t" class="chip"><Icon name="tag" :size="11" />{{ t }}</span>
-        </div>
-        <div v-if="m.markdown" class="md-preview"><MarkdownView :text="m.markdown" is-html /></div>
+    <div class="cols-2 note-grid">
+    <div v-for="m in pagedNotes" :key="m.id" class="glass note-card" @click="openEdit(m)">
+      <div class="note-card__head">
+        <b>{{ m.title }}</b>
+        <button class="ghost-btn" @click.stop="del(m.id)"><Icon name="trash" :size="15" /></button>
       </div>
-      <button class="ghost-btn" @click.stop="del(m.id)"><Icon name="trash" :size="16" /></button>
+      <div class="row wrap note-card__tags" v-if="(m.tags || []).length">
+        <span v-for="t in (m.tags || [])" :key="t" class="chip"><Icon name="tag" :size="11" />{{ t }}</span>
+      </div>
+      <div v-if="m.markdown" class="md-preview note-card__body"><MarkdownView :text="m.markdown" is-html /></div>
+      <div v-else class="note-card__empty">空笔记</div>
     </div>
+    </div>
+    <div v-if="hasMoreNotes" class="note-more">
+      <button class="btn ghost" @click="loadMore">加载更多（已显示 {{ pagedNotes.length }} / {{ shownNotes.length }}）</button>
     </div>
     <EmptyState v-if="!shownNotes.length" icon="note" title="还没有笔记" subtitle="把灵感、复盘、摘抄记下来，人生会更有迹可循。">
       <button class="btn" @click="openNew"><Icon name="plus" :size="16" /> 写第一篇笔记</button>
@@ -171,7 +181,15 @@ function onEditorInput() {
 
 <style scoped>
 .ghost-btn { color: var(--eo-ink-soft); padding: 6px; }
-.md-preview { margin-top: 8px; max-height: 96px; overflow: hidden; opacity: .82; mask-image: linear-gradient(to bottom, #000 60%, transparent); }
+/* 固定竖版卡片：统一高度，正文在卡内滚动，不再横向排列 */
+.cols-2.note-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.note-card { height: 300px; display: flex; flex-direction: column; padding: 12px; overflow: hidden; cursor: pointer; }
+.note-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex: none; }
+.note-card__head b { font-size: 14px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.note-card__tags { flex: none; gap: 4px; margin-top: 6px; }
+.note-card__body { flex: 1; min-height: 0; overflow: auto; margin-top: 6px; opacity: .86; font-size: 12px; }
+.note-card__empty { flex: 1; color: var(--eo-ink-faint); font-size: 12px; }
+.note-more { display: flex; justify-content: center; margin: 20px 0 4px; }
 .notes-fab { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom, 0px) + 96px); z-index: 58; }
 @media (min-width: 900px) {
   .notes-fab { left: auto; right: 28px; transform: none; bottom: 28px; }

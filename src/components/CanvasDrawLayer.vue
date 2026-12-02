@@ -10,7 +10,7 @@ const props = defineProps({
   color: { type: String, default: '#2C2C2C' },
   width: { type: Number, default: 3 },
   opacity: { type: Number, default: 1 },
-  recognize: { type: Boolean, default: true },
+  recognize: { type: Boolean, default: false },
   scale: { type: Number, default: 1 }
 })
 const store = useAppStore()

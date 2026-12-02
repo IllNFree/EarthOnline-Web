@@ -14,6 +14,7 @@ import Icon from './Icon.vue'
 import TileMapCanvas from './TileMapCanvas.vue'
 import MarkdownView from './MarkdownView.vue'
 import GlassBottomSheet from './GlassBottomSheet.vue'
+import TemplateBoardNode from './TemplateBoardNode.vue'
 import { buildCatColorMap, colorOf } from '../lib/calColors.js'
 import { refreshData } from '../services/globalActions.js'
 
@@ -21,7 +22,9 @@ const props = defineProps({
   kind: { type: String, default: 'backpack' },
   // v3.1.0 第③项：面板卡预置筛选（留空=全部）；收藏卡封面墙模式
   filterTag: { type: String, default: '' },
-  coverMode: { type: String, default: 'list' } // 'list' | 'grid'
+  coverMode: { type: String, default: 'list' }, // 'list' | 'grid'
+  // v3.1.1：模板面板自定义标题（书架/影音库等），留空回退 PANEL_META
+  title: { type: String, default: '' }
 })
 const store = useAppStore()
 const preview = usePreview()
@@ -182,7 +185,9 @@ function editCurrentNote() { if (currentNote.value) openMemoEditor(currentNote.v
 
 // ---------- 相册：瀑布流 + 大图查看 ----------
 const albumAll = computed(() => store.live.photos.slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1)))
-const album = computed(() => ({ total: albumAll.value.length, shots: albumAll.value }))
+// v3.1.1：画布卡只渲染前 30 张预览，避免大量 base64 图片阻塞首屏；大图查看仍可翻全部
+const PHOTO_PREVIEW_LIMIT = 30
+const album = computed(() => ({ total: albumAll.value.length, shots: albumAll.value.slice(0, PHOTO_PREVIEW_LIMIT), hasMore: albumAll.value.length > PHOTO_PREVIEW_LIMIT }))
 const photoView = reactive({ open: false, index: 0 })
 const photoNow = computed(() => albumAll.value[photoView.index] || null)
 function openPhoto(p) {
@@ -195,7 +200,7 @@ function photoNext() { if (albumAll.value.length) photoView.index = (photoView.i
 
 // ---------- 足迹地图 ----------
 const map = computed(() => {
-  const list = store.live.locations
+  const list = store.live?.locations || []
   const recent = list.slice().sort((a, b) => (a.date < b.date ? 1 : -1))[0]
   // 瓦片地图点位：真实经纬度（最多 200 个，超出交由空间索引裁剪）
   const ptsFull = list.slice(-200).map((l) => ({ id: l.id, name: l.name, lng: l.lng, lat: l.lat }))
@@ -934,10 +939,10 @@ const statTiles = computed(() => {
   const done = tasks.filter((t) => t.status === 'done').length
   return [
     { key: 'task', label: '任务', value: tasks.length, sub: done + ' 已完成' },
-    { key: 'memo', label: '笔记', value: store.live.memos.length, sub: '条记录' },
-    { key: 'item', label: '物品/收藏', value: store.live.items.length + store.live.collections.length, sub: store.live.collections.length + ' 收藏' },
-    { key: 'photo', label: '照片', value: store.live.photos.length, sub: '张回忆' },
-    { key: 'loc', label: '足迹', value: store.live.locations.length, sub: '个地点' },
+    { key: 'memo', label: '笔记', value: (store.live?.memos || []).length, sub: '条记录' },
+    { key: 'item', label: '物品/收藏', value: (store.live?.items || []).length + (store.live?.collections || []).length, sub: (store.live?.collections || []).length + ' 收藏' },
+    { key: 'photo', label: '照片', value: (store.live?.photos || []).length, sub: '张回忆' },
+    { key: 'loc', label: '足迹', value: (store.live?.locations || []).length, sub: '个地点' },
     { key: 'ach', label: '成就', value: (store.data.achievements || []).length, sub: '项已解锁' }
   ]
 })
@@ -950,10 +955,10 @@ const statDays = computed(() => {
     dt.setDate(dt.getDate() - i)
     const key = fmtKey(dt)
     let n = 0
-    store.live.tasks.forEach((t) => { if (t.status === 'done' && (t.doneAt || '').slice(0, 10) === key) n++ })
-    store.live.memos.forEach((m) => { if ((m.createdAt || '').slice(0, 10) === key) n++ })
-    store.live.photos.forEach((p) => { if ((p.createdAt || '').slice(0, 10) === key) n++ })
-    store.live.locations.forEach((l) => { if ((l.date || '').slice(0, 10) === key) n++ })
+    (store.live?.tasks || []).forEach((t) => { if (t.status === 'done' && (t.doneAt || '').slice(0, 10) === key) n++ })
+    (store.live?.memos || []).forEach((m) => { if ((m.createdAt || '').slice(0, 10) === key) n++ })
+    (store.live?.photos || []).forEach((p) => { if ((p.createdAt || '').slice(0, 10) === key) n++ })
+    (store.live?.locations || []).forEach((l) => { if ((l.date || '').slice(0, 10) === key) n++ })
     recs.forEach((r) => { if (!r.deletedAt && (r.date || '').slice(0, 10) === key) n++ })
     out.push({ key, label: i === 0 ? '今天' : '周' + WD2[dt.getDay()], v: n })
   }
@@ -1028,7 +1033,8 @@ const PANEL_META = {
   task: { label: '任务清单', icon: 'tasks' },
   collections: { label: '收藏清单', icon: 'star' },
   stats: { label: '数据可视化', icon: 'chart' },
-  weather: { label: '天气', icon: 'cloud' }
+  weather: { label: '天气', icon: 'cloud' },
+  templateBoard: { label: '模板看板', icon: 'grid' }
 }
 const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 </script>
@@ -1037,7 +1043,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
   <div class="pn" ref="rootEl" :class="[sizeClass, { short: isShort, 'pn-full': kind === 'weather' }]">
     <div v-if="kind !== 'weather'" class="pn-head">
       <Icon :name="meta.icon" :size="sizeClass === 'sz-xs' ? 14 : 16" />
-      <span class="pn-title">{{ meta.label }}</span>
+      <span class="pn-title">{{ title || meta.label }}</span>
       <!-- 笔记：新建入口直接开浮层编辑器 -->
       <button v-if="kind === 'notes'" class="pn-refresh" title="新建笔记" @pointerdown.stop @click.stop="openMemoEditor(null)"><Icon name="plus" :size="16" /></button>
       <button class="pn-refresh" title="刷新数据" @pointerdown.stop @click.stop="refreshData()"><Icon name="reset" :size="16" /></button>
@@ -1119,11 +1125,12 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
       <div v-if="album.total" class="pn-big">{{ album.total }}<span class="pn-unit">张回忆</span></div>
       <div v-if="album.total" class="pn-photo-flow">
         <button v-for="p in album.shots" :key="p.id" class="pn-photo" :title="p.name" @pointerdown.stop @click.stop="openPhoto(p)">
-          <img :src="p.dataUrl" :alt="p.name" loading="lazy" />
+          <img :src="p.dataUrl" :alt="p.name" loading="lazy" decoding="async" />
           <span class="pn-photo-cap">{{ p.name }}</span>
           <span class="pn-photo-del" title="删除" @pointerdown.stop @click.stop="delPhoto(p)"><Icon name="x" :size="11" /></span>
         </button>
       </div>
+      <div v-if="album.hasMore" class="hint-sub" style="margin-top:6px">仅显示最近 {{ album.shots.length }} 张 · <button class="link" @pointerdown.stop @click.stop="openPhoto(album.shots[0])">查看全部 {{ album.total }} 张</button></div>
       <div v-else class="pn-empty-art">
         <svg viewBox="0 0 72 56" aria-hidden="true">
           <rect x="8" y="12" width="56" height="38" rx="8" class="ea-line" />
@@ -1154,7 +1161,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
     <!-- 天气：深色磨砂卡（参考图 5）+ 点击展开详情浮层（参考图 6） -->
     <div v-else-if="kind === 'weather'" class="pn-body pn-wx" data-scroll>
       <template v-if="wx.state === 'ok'">
-        <div class="wx-card" @pointerdown.stop @click.stop="openWxSheet">
+        <div class="wx-card" @dblclick.stop="openWxSheet">
           <!-- 复用图标定义：一处定义，卡内与浮层共用 -->
           <svg class="wx-defs" width="0" height="0" aria-hidden="true">
             <defs>
@@ -1360,19 +1367,40 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
       </div>
     </div>
 
-    <!-- 任务清单：日常任务 / 支线（与 Todo 分开），支持截止日期 -->
+    <!-- 任务清单：看板化 · 按状态分列（参考 Notion Kanban） -->
     <div v-else-if="kind === 'task'" class="pn-body pn-taskpanel" data-scroll>
       <div class="pn-big sm">{{ taskPanel.openCount }}<span class="pn-unit">/ {{ taskPanel.total }} 待完成</span></div>
-      <div class="pn-tasks">
-        <div v-for="t in taskPanel.items" :key="t.id" class="pn-task" :class="{ done: t.status === 'done' }">
-          <button class="pn-check" :class="{ on: t.status === 'done' }" title="完成 / 取消" @pointerdown.stop @click.stop="toggleTodo(t)"><Icon v-if="t.status === 'done'" name="check" :size="12" /></button>
-          <span class="pn-task__title" @pointerdown.stop @click.stop="toggleTodo(t)">{{ t.title }}</span>
-          <span v-if="t.status !== 'done' && sizeClass !== 'sz-xs'" class="pn-task__status">{{ taskStatusLabel(t.status) }}</span>
-          <span v-if="taskDue(t) && sizeClass !== 'sz-xs'" class="pn-task__date" :class="{ overdue: t.dueDate < todayKey && t.status !== 'done' }">{{ taskDue(t) }}</span>
-          <button class="pn-del" title="删除" @pointerdown.stop @click.stop="delTodo(t)"><Icon name="x" :size="11" /></button>
+      <!-- v3.1.4 看板三列 -->
+      <div class="pn-kanban">
+        <div class="pn-kanban-col">
+          <h4>待办 <span>{{ taskPanel.items.filter(t => t.status === 'pending').length }}</span></h4>
+          <div v-for="t in taskPanel.items.filter(t => t.status === 'pending')" :key="t.id" class="pn-task">
+            <button class="pn-check" :class="{ on: t.status === 'done' }" @pointerdown.stop @click.stop="toggleTodo(t)"><Icon v-if="t.status === 'done'" name="check" :size="12" /></button>
+            <span class="pn-task__title" @pointerdown.stop @click.stop="toggleTodo(t)">{{ t.title }}</span>
+            <span v-if="taskDue(t) && sizeClass !== 'sz-xs'" class="pn-task__date" :class="{ overdue: t.dueDate < todayKey && t.status !== 'done' }">{{ taskDue(t) }}</span>
+            <button class="pn-del" @pointerdown.stop @click.stop="delTodo(t)"><Icon name="x" :size="11" /></button>
+          </div>
         </div>
-        <div v-if="!taskPanel.items.length" class="pn-foot">还没有任务，在下方快速添加</div>
+        <div class="pn-kanban-col">
+          <h4>进行中 <span>{{ taskPanel.items.filter(t => t.status === 'active').length }}</span></h4>
+          <div v-for="t in taskPanel.items.filter(t => t.status === 'active')" :key="t.id" class="pn-task active">
+            <button class="pn-check" :class="{ on: t.status === 'done' }" @pointerdown.stop @click.stop="toggleTodo(t)"><Icon v-if="t.status === 'done'" name="check" :size="12" /></button>
+            <span class="pn-task__title" @pointerdown.stop @click.stop="toggleTodo(t)">{{ t.title }}</span>
+            <span v-if="taskDue(t) && sizeClass !== 'sz-xs'" class="pn-task__date" :class="{ overdue: t.dueDate < todayKey && t.status !== 'done' }">{{ taskDue(t) }}</span>
+            <button class="pn-del" @pointerdown.stop @click.stop="delTodo(t)"><Icon name="x" :size="11" /></button>
+          </div>
+        </div>
+        <div class="pn-kanban-col">
+          <h4>已完成 <span>{{ taskPanel.items.filter(t => t.status === 'done').length }}</span></h4>
+          <div v-for="t in taskPanel.items.filter(t => t.status === 'done')" :key="t.id" class="pn-task done">
+            <button class="pn-check on" @pointerdown.stop @click.stop="toggleTodo(t)"><Icon name="check" :size="12" /></button>
+            <span class="pn-task__title" @pointerdown.stop @click.stop="toggleTodo(t)">{{ t.title }}</span>
+            <span v-if="sizeClass !== 'sz-xs'" class="pn-task__status">✅</span>
+            <button class="pn-del" @pointerdown.stop @click.stop="delTodo(t)"><Icon name="x" :size="11" /></button>
+          </div>
+        </div>
       </div>
+      <div v-if="!taskPanel.items.length" class="pn-foot">还没有任务，在下方快速添加</div>
       <div v-if="taskPanel.more" class="pn-foot">还有 {{ taskPanel.more }} 条，去「任务」查看全部</div>
       <div class="pn-todo-add">
         <input v-model="newTask" placeholder="添加任务，回车确认" @pointerdown.stop @keydown.stop.enter="addTaskQuick" />
@@ -1563,6 +1591,10 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         </span>
         <span v-if="!ach.recent.length" class="ach-empty">还没有解锁任何成就</span>
       </div>
+    </div>
+    <!-- v3.1.2 模板专用看板：书架封面墙 / 媒体库三分区 / 旅行看板 -->
+    <div v-else-if="kind === 'templateBoard'" class="pn-body pn-tpl" data-scroll>
+      <TemplateBoardNode :mode="filterTag || 'bookshelf'" :compact="sizeClass === 'sz-sm' || sizeClass === 'sz-xs'" />
     </div>
     <div v-else class="pn-body" data-scroll>
       <div class="pn-foot">该数据面板暂未实现</div>

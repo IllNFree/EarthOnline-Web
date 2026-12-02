@@ -5,7 +5,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import Icon from '../../components/Icon.vue'
 
-const props = defineProps({ ui: { type: Object, required: true } })
+const props = defineProps({ ui: { type: Object, required: true }, currentId: { type: String, default: '' } })
 const emit = defineEmits(['tool', 'new-note', 'open-layout', 'tidy', 'media', 'ai'])
 
 const panel = ref(null)

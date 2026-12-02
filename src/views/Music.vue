@@ -283,6 +283,13 @@ onUnmounted(() => {
     <div class="mp-bg" :style="bgStyle" aria-hidden="true"></div>
     <div class="mp-veil" aria-hidden="true"></div>
 
+    <!-- v3.1.4 音乐已合并进媒体库 -->
+    <div class="mp-hint">
+      <Icon name="info" :size="12" />
+      <span>音乐已合并到主页「媒体库」空间的「音乐」分类，这里保留播放器功能。</span>
+      <button class="mp-hint-btn" @click="location.hash = '#/'">去主页</button>
+    </div>
+
     <header class="mp-head">
       <button class="mp-back" title="返回画布" aria-label="返回画布" @click="goBack">
         <Icon name="chevron-left" :size="22" />
@@ -508,6 +515,19 @@ onUnmounted(() => {
   .mp-lyr__line { transform-origin: center; }
   .mp-ctl__side { flex: 0.6; }
 }
+/* v3.1.4 媒体库合并提示 */
+.mp-hint {
+  position: relative; z-index: 5;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 14px; margin: 12px auto 0; max-width: 540px;
+  background: rgba(226,169,79,.14); border: 1px solid rgba(226,169,79,.35);
+  border-radius: 999px; font-size: 11.5px; color: #a65a0e;
+}
+.mp-hint-btn {
+  margin-left: auto; border: 0; background: transparent; color: #a65a0e;
+  font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+}
+.mp-hint-btn:hover { background: rgba(226,169,79,.25); }
 @media (max-height: 620px) {
   .mp-paper { width: min(34vh, 220px); }
   .mp-lyr { max-height: 32vh; }

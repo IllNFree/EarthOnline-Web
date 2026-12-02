@@ -190,6 +190,8 @@ export function defaultState() {
     calendarNotes: {},
     aiConfig: { baseUrl: '', apiKey: '', model: '' },
     steam: { apiKey: '', steamId: '', proxy: '', profile: null, bio: '', showcases: [], manualGames: [] },
+    // v3.1.3 多 Steam 账号：保存每个账号的绑定信息，切换时写回 steam
+    steamAccounts: [],
     wallpaper: '',
     wallAlpha: 1,
     wallBlur: 0,
@@ -1084,6 +1086,15 @@ export function sanitizeState(raw) {
             : []
         }
       : { apiKey: '', steamId: '', proxy: '', profile: null, bio: '', showcases: [], manualGames: [] },
+    steamAccounts: arrOf(raw.steamAccounts).filter((a) => a && typeof a === 'object' && (a.steamId || a.id)).map((a) => ({
+      id: str(a.id) || ('steam-' + str(a.steamId, 60)),
+      name: str(a.name, 120) || 'Steam 账号',
+      apiKey: str(a.apiKey, 500),
+      steamId: str(a.steamId, 60),
+      proxy: str(a.proxy, 500),
+      avatar: str(a.avatar, 2000),
+      createdAt: str(a.createdAt, 30) || todayStr()
+    })),
     wallpaper: str(raw.wallpaper, 3000000),
     wallAlpha: clamp01(raw.wallAlpha, 1),
     wallBlur: clampNum(raw.wallBlur, 0, 30, 0),

@@ -4,13 +4,17 @@
 // 切页返回秒开、刷新页面先读本地缓存再后台静默更新，绝不重复拉取（模块一）。
 // 展示字段仅取 Steam Web API 能稳定获取的（头像 / 昵称 / 自定义网址 / 等级 / 账号年龄 /
 // 总游戏数 / 总时长 / 近两周时长 / 最近游玩 / 成就）；bio 与展柜官方接口不返回，直接不展示。
-import { ref, computed, onMounted, onActivated, defineOptions } from 'vue'
+import { ref, computed, onMounted, onActivated, watch, defineOptions } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { ensureSteam, steamState, ensureAchievements, clearSteamCache } from '../services/steamQuery.js'
 import { steamCoverHD, steamCoverHDAlt } from '../lib/steam.js'
+import { coverUrlFor } from '../lib/onlineCache.js'
+import { devSteamGames, devSteamProfile } from '../lib/devSamples.js'
+import { builtinEnabled } from '../services/builtinPlugins.js'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/GlassBottomSheet.vue'
 import EmptyState from '../components/EmptyState.vue'
+import SteamSwitcher from '../components/SteamSwitcher.vue'
 
 defineOptions({ name: 'Steam' })
 
@@ -18,8 +22,11 @@ const store = useAppStore()
 const cfg = ref({ ...store.data.steam })
 const showBind = ref(false)
 
-const games = computed(() => steamState.games)
-const profile = computed(() => steamState.profile)
+// 开发期（npm run dev）未绑定 Steam 时注入示例游戏，方便预览新版视觉；
+// 正式构建 import.meta.env.DEV 为 false，示例数据不会进入产物。
+const usingSamples = computed(() => !steamState.games.length && !steamState.at && import.meta.env.DEV)
+const games = computed(() => (usingSamples.value ? devSteamGames() : steamState.games))
+const profile = computed(() => (usingSamples.value ? devSteamProfile : steamState.profile))
 const loading = computed(() => steamState.loading)
 const revalidating = computed(() => steamState.revalidating)
 const error = computed(() => steamState.error)
@@ -96,20 +103,28 @@ function toggleDetail(g) {
   })
 }
 
-// 高清封面：fastly → akamai → header 三级兜底（红线 3：404 不白图）
+// 高清封面：国内 CDN → akamai → header 三级兜底（红线 3：404 不白图）
 function coverTiers(g) {
   const id = g.appid
   return [
     steamCoverHD(id),
+    'https://media.st.dl.eccdnx.com/steam/apps/' + id + '/library_600x900.jpg',
     steamCoverHDAlt(id),
-    'https://cdn.cloudflare.steamstatic.com/steam/apps/' + id + '/header.jpg'
+    'https://media.st.dl.eccdnx.com/steam/apps/' + id + '/header.jpg'
   ]
 }
-function coverSrc(g) { const t = coverTiers(g); return t[Number(g.__tier || 0)] || t[0] }
+function coverRaw(g, i) { const t = coverTiers(g); return t[i] || t[0] }
+function coverSrc(g) { return coverUrlFor(coverRaw(g, Number(g.__tier || 0)), 400) }
 function onCoverError(g, e) {
-  const t = coverTiers(g)
+  // 先回退当前档原图（代理偶发不可用时仍能显示），再切换下一档
+  if (!g.__rawFallback) {
+    g.__rawFallback = true
+    e.target.src = coverRaw(g, Number(g.__tier || 0))
+    return
+  }
+  g.__rawFallback = false
   const next = Number(g.__tier || 0) + 1
-  if (next < t.length) { g.__tier = next; e.target.src = t[next] }
+  if (next < coverTiers(g).length) { g.__tier = next; e.target.src = coverUrlFor(coverRaw(g, next), 400) }
   else { e.target.style.visibility = 'hidden' }
 }
 
@@ -118,6 +133,8 @@ async function load() {
   cfg.value.steamId = (cfg.value.steamId || '').trim()
   store.setSteamConfig({ ...cfg.value })
   await ensureSteam(cfg.value, { force: true })
+  // v3.1.3 多账号：拉取成功后把绑定信息记入 data.steamAccounts
+  if (steamState.profile) store.saveSteamAccount({ ...cfg.value, profile: steamState.profile })
 }
 async function refresh() { await ensureSteam(cfg.value, { force: true }) }
 async function clearAll() {
@@ -127,6 +144,13 @@ async function clearAll() {
 }
 
 onMounted(async () => { await ensureSteam(cfg.value) })
+// 侧边栏切换 Steam 账号后同步本页配置并重新拉取（缓存指纹含 steamId，账号间互不串数据）
+watch(() => store.data.steam, (s) => {
+  if (!s) return
+  if (String(s.steamId || '') === String(cfg.value.steamId || '') && String(s.apiKey || '') === String(cfg.value.apiKey || '')) return
+  cfg.value = { ...cfg.value, ...s }
+  ensureSteam(cfg.value)
+}, { deep: true })
 // 页面级状态保持（KeepAlive）：缓存未过期 → 零网络请求秒开；过期 → 后台静默刷新。
 onActivated(async () => { await ensureSteam(cfg.value) })
 
@@ -141,7 +165,8 @@ const cacheHint = computed(() => {
 </script>
 
 <template>
-  <div class="page wide st-page st-xhh">
+  <div class="page wide st-page">
+    <div v-if="usingSamples" class="st-demo"><Icon name="sparkles" :size="13" /> 开发预览 · 示例游戏数据（未连接 Steam）</div>
     <!-- 顶部个人档案卡（头像 + 等级 + 自定义网址 + 账号年龄） -->
     <div class="st-profile glass" :class="{ empty: !profile }">
       <div class="st-profile__top">
@@ -160,6 +185,9 @@ const cacheHint = computed(() => {
       </div>
     </div>
 
+    <!-- v3.1.4 Steam 账号切换：随插件开关显隐 -->
+    <SteamSwitcher v-if="builtinEnabled(store, 'steam')" style="margin-bottom:16px" />
+
     <!-- 顶部统计条 -->
     <div class="st-top glass">
       <div class="st-top__stat"><span class="muted">游戏</span><b>{{ games.length }}</b></div>
@@ -167,7 +195,7 @@ const cacheHint = computed(() => {
       <div class="st-top__stat"><span class="muted">近两周</span><b>{{ fmtHours(totalRecent) }}<i>h</i></b></div>
     </div>
 
-    <div v-if="error" class="st-error glass">
+    <div v-if="error && !usingSamples" class="st-error glass">
       <Icon name="bolt" :size="16" />
       <span>{{ error }}</span>
       <button class="btn ghost" style="margin-left:auto;flex:none" @click="showBind = true">去配置</button>
@@ -367,7 +395,7 @@ const cacheHint = computed(() => {
 .st-rec.open { flex-basis: 280px; }
 .st-rec__cover { position: relative; display: block; width: 100%; aspect-ratio: 16/9; overflow: hidden; border: none; padding: 0; cursor: pointer; text-align: left; background: var(--eo-chip); }
 .st-rec__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scale(1.06); filter: saturate(115%); }
-.st-rec__veil { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(32, 32, 31, .10) 0%, rgba(32, 32, 31, .34) 46%, rgba(32, 32, 31, .68) 100%), radial-gradient(120% 80% at 20% 0%, rgba(255,255,255,.22), transparent 60%); backdrop-filter: blur(3px) saturate(140%); -webkit-backdrop-filter: blur(3px) saturate(140%); }
+.st-rec__veil { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(32, 32, 31, .10) 0%, rgba(32, 32, 31, .34) 46%, rgba(32, 32, 31, .68) 100%), radial-gradient(120% 80% at 20% 0%, rgba(255,255,255,.22), transparent 60%); }
 .st-rec__name { position: absolute; left: 10px; right: 10px; bottom: 10px; color: #fff; font-weight: 800; font-size: 13px; line-height: 1.3; text-shadow: 0 1px 6px rgba(44, 44, 44, .55); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .st-rec__meta { display: flex; gap: 6px; padding: 8px 10px; flex-wrap: wrap; }
 .st-rec__detail { border-top: 1px solid var(--eo-glass-border); padding: 10px 12px; background: var(--eo-chip); }
@@ -414,7 +442,7 @@ const cacheHint = computed(() => {
 .st-card.open { grid-column: 1 / -1; }
 .st-card__cover { position: relative; display: block; width: 100%; aspect-ratio: 16/9; overflow: hidden; border: none; padding: 0; cursor: pointer; text-align: left; background: var(--eo-chip); }
 .st-card__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scale(1.06); filter: saturate(115%); }
-.st-card__veil { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(32, 32, 31, .10) 0%, rgba(32, 32, 31, .34) 46%, rgba(32, 32, 31, .68) 100%), radial-gradient(120% 80% at 20% 0%, rgba(255,255,255,.22), transparent 60%); backdrop-filter: blur(3px) saturate(140%); -webkit-backdrop-filter: blur(3px) saturate(140%); }
+.st-card__veil { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(32, 32, 31, .10) 0%, rgba(32, 32, 31, .34) 46%, rgba(32, 32, 31, .68) 100%), radial-gradient(120% 80% at 20% 0%, rgba(255,255,255,.22), transparent 60%); }
 .st-card__name { position: absolute; left: 12px; right: 12px; bottom: 42px; color: #fff; font-weight: 800; font-size: 14px; line-height: 1.35; text-shadow: 0 1px 6px rgba(44, 44, 44, .55); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .st-card__stats { position: absolute; left: 12px; right: 12px; bottom: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
 .st-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.28); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
@@ -444,21 +472,11 @@ const cacheHint = computed(() => {
 .st-ach-item__body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .st-ach-item__body b { font-size: 12px; color: var(--eo-ink); font-weight: 700; }
 .st-ach-item__body i { font-size: 11px; font-style: normal; color: var(--eo-ink-soft); line-height: 1.5; }
-/* v3.0.2 小黑盒风格：深紫底 + 三列封面网格；隐藏所有依赖真实在线数据的区块 */
-.st-page.st-xhh { background: #2B1B3D; color: #F2E9F7; border-radius: 18px; }
-.st-page.st-xhh .glass { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.14); }
-.st-page.st-xhh .muted, .st-page.st-xhh .st-profile__age { color: #C9B8D8; }
-.st-page.st-xhh .st-profile__name, .st-page.st-xhh .st-top__stat b,
-.st-page.st-xhh .st-sec__title, .st-page.st-xhh .st-card__title { color: #F7F0FB; }
-.st-page.st-xhh .st-top__stat { border-color: rgba(255,255,255,.12); }
-.st-page.st-xhh .st-error, .st-page.st-xhh .st-hint,
-.st-page.st-xhh .st-rec__detail, .st-page.st-xhh .st-detail,
-.st-page.st-xhh .st-ach, .st-page.st-xhh .st-refresh { display: none !important; }
-.st-page.st-xhh .st-recent { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; overflow: visible; }
-.st-page.st-xhh .st-rec__cover, .st-page.st-xhh .st-card__cover { aspect-ratio: 3 / 4; }
-.st-page.st-xhh .st-chip { background: rgba(255,255,255,.14); color: #F7F0FB; }
-.st-page.st-xhh .btn { color: #F7F0FB; border-color: rgba(255,255,255,.22); }
+/* v3.1.3 地球Online 风格：暖白玻璃（去深色底），封面统一竖版 3:4 */
+.st-demo { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 12px; padding: 5px 12px; border-radius: 999px; border: 1px dashed var(--eo-glass-border); background: var(--eo-glass); color: var(--eo-ink-faint); font-size: 11px; }
+.st-recent { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; overflow: visible; }
+.st-rec__cover, .st-card__cover { aspect-ratio: 3 / 4; }
 @media (max-width: 520px) {
-  .st-page.st-xhh .st-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .st-recent { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

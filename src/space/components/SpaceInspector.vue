@@ -81,6 +81,10 @@ function updateNode(patch) {
   if (!node.value) return
   props.ws.updateNode(node.value.id, patch)
 }
+function updateCardBody(v) {
+  if (!node.value) return
+  props.ws.updateNode(node.value.id, { cardData: Object.assign({}, node.value.cardData || {}, { body: v }) })
+}
 function applyNodeColor(c) {
   if (node.value) updateNode({ color: c })
   else props.ui.stroke.color = c
@@ -188,6 +192,19 @@ function applySpacing() {
             <label class="field"><span>高度</span><input type="number" :value="Math.round(node.h)" min="64" max="900" @change="updateNode({ h: Math.max(64, Number($event.target.value) || node.h) })" /></label>
           </div>
 
+          <!-- v3.1.3：卡片设置从双击弹窗迁到这里 -->
+          <div class="field-grid" v-if="node">
+            <label class="field field-wide"><span>标题</span>
+              <input type="text" :value="node.title || ''" maxlength="40" placeholder="卡片标题"
+                @change="updateNode({ title: $event.target.value.trim() || node.title })" />
+            </label>
+          </div>
+          <label class="field field-doc" v-if="node && node.kind === 'card' && node.cardKind === 'doc'">
+            <span>正文</span>
+            <textarea rows="7" :value="(node.cardData && node.cardData.body) || ''" placeholder="粘贴或输入整篇长文"
+              @change="updateCardBody($event.target.value)"></textarea>
+          </label>
+
           <!-- v3.1.0：面板卡预置筛选 + 收藏封面墙 -->
           <div v-if="node && node.kind === 'panel'" class="label-row"><span>面板筛选</span></div>
           <div v-if="node && node.kind === 'panel'" class="field-grid">
@@ -202,6 +219,7 @@ function applySpacing() {
               </select>
             </label>
           </div>
+          <p class="hint">拖动卡片移动位置；宽高控制卡片尺寸；标题显示在卡片顶栏，改完即时生效。</p>
 
           <div class="label-row"><span>颜色</span><button class="link" @click="smartColor">智能配色</button></div>
           <div class="swatches">
@@ -222,7 +240,7 @@ function applySpacing() {
         </div>
       </section>
 
-      <!-- 布局 -->
+      <!-- 脑图布局：所有空间都保留入口 -->
       <section class="card" data-sec="layout">
         <button class="card-head" @click="toggle('layout')">
           <span>脑图布局</span><Icon :name="open.layout ? 'chevup' : 'chevdown'" :size="14" />
@@ -250,7 +268,8 @@ function applySpacing() {
           <button class="btn block" @click="emit('layout', ui.layoutMode, ui.layoutScope)">
             <Icon name="sparkles" :size="14" />应用布局
           </button>
-          <p class="hint">dagre 驱动，布局后自动重路由连线，减少交叉。</p>
+          <p class="hint">选中算法后点「应用布局」：全局重排当前空间，局部只排选中子树；无父子/连线结构时自动按卡片整齐排布。</p>
+          <p class="hint">节点间距 / 层级间距实时作用于布局结果，调完再点一次应用。</p>
         </div>
       </section>
 
@@ -269,12 +288,14 @@ function applySpacing() {
               <span class="palette-name">{{ p.name }}</span>
             </button>
           </div>
+          <p class="hint">主题配色：一键替换画布卡片与连线的整套色板，不影响已单独指定颜色的卡片。</p>
           <div class="label-row"><span>自定义预设</span><span class="muted">6 色</span></div>
           <div class="swatches">
             <label v-for="(c, i) in customColors" :key="i" class="swatch custom" :title="'自定义色 ' + (i + 1)">
               <input type="color" v-model="customColors[i]" @input="ws.settings.palette = 'custom'; ws.touch('custom-color')" />
             </label>
           </div>
+          <p class="hint">自定义预设：6 个色位保存常用色，之后新建卡片会从这里取色。</p>
 
           <div class="label-row"><span>连线</span><span class="muted">{{ ws.settings.edgeStyle === 'curve' ? '曲线' : ws.settings.edgeStyle === 'straight' ? '直线' : '折线' }}</span></div>
           <div class="seg small">
@@ -282,10 +303,12 @@ function applySpacing() {
             <button :class="{ on: ws.settings.edgeStyle === 'straight' }" @click="setEdgeStyle('straight')">直线</button>
             <button :class="{ on: ws.settings.edgeStyle === 'orthogonal' }" @click="setEdgeStyle('orthogonal')">折线</button>
           </div>
+          <p class="hint">连线：曲线更柔和，直线更利落，折线适合组织架构；应用布局后会自动匹配。</p>
           <div class="switch-row">
             <span>箭头</span>
             <button class="switch" :class="{ on: ws.settings.arrow }" @click="ws.settings.arrow = !ws.settings.arrow; ws.touch('arrow')"></button>
           </div>
+          <p class="hint">箭头：在连线终点显示方向标记，适合流程图与因果链。</p>
 
           <div class="label-row"><span>背景图案</span><span class="muted">{{ Math.round(ws.settings.background.opacity * 100) }}%</span></div>
           <div class="seg small">
@@ -294,25 +317,29 @@ function applySpacing() {
             <button :class="{ on: ws.settings.background.pattern === 'lines' }" @click="setBgPattern('lines')">线条</button>
             <button :class="{ on: ws.settings.background.pattern === 'none' }" @click="setBgPattern('none')">无</button>
           </div>
+          <p class="hint">背景图案：改变画布底纹，便于对齐卡片；选「无」为纯色底。</p>
           <label class="slider-row">
             <span>透明度</span>
             <input type="range" min="0" max="1" step="0.05" :value="ws.settings.background.opacity" @input="updateBg('opacity', Number($event.target.value))" />
           </label>
+          <p class="hint">透明度：底纹浓淡，0 为完全隐藏，自定义背景图仍保留。</p>
           <div class="bg-image-row">
             <button class="btn xs" @click="bgFile && bgFile.click()">自定义背景</button>
             <button class="link danger" v-if="ws.settings.background.image" @click="updateBg('image', '')">移除图片</button>
             <input ref="bgFile" type="file" accept="image/*" hidden @change="onBgFile" />
           </div>
+          <p class="hint">自定义背景：选择本地图片铺满画布，仅保存在本机，不上传。</p>
 
           <div class="switch-row">
-            <span>扁平模式</span>
+            <span>省电模式</span>
             <button class="switch" :class="{ on: ui.flat }" @click="ui.flat = !ui.flat"></button>
           </div>
-          <p class="hint">扁平模式：关闭阴影、毛玻璃与悬浮立体感，界面更「平」、低配设备更流畅（外观不变，只省性能）。</p>
+          <p class="hint">省电模式：关闭阴影、毛玻璃与悬浮效果，低配设备更流畅（外观不变，只省性能）。</p>
           <div class="switch-row">
             <span>自动配色</span>
             <button class="switch" :class="{ on: ws.settings.autoColor }" @click="ws.settings.autoColor = !ws.settings.autoColor; ws.touch('autocolor')"></button>
           </div>
+          <p class="hint">自动配色：新建卡片按当前调色板自动取色，关掉后统一用默认浅灰。</p>
         </div>
       </section>
 
@@ -432,6 +459,10 @@ function applySpacing() {
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 10px; color: var(--sp-ink-3); }
 .field input { width: 100%; padding: 6px 8px; border: 1px solid var(--sp-line); border-radius: 7px; font-size: 11.5px; color: var(--sp-ink); background: var(--sp-field); outline: none; }
 .field input:focus { border-color: var(--sp-ink-3); }
+.field-wide { grid-column: 1 / -1; }
+.field-doc { display: flex; flex-direction: column; gap: 4px; font-size: 10px; color: var(--sp-ink-3); margin: 8px 0 4px; }
+.field-doc textarea { width: 100%; resize: vertical; padding: 8px; border: 1px solid var(--sp-line); border-radius: 7px; font-size: 11.5px; line-height: 1.6; color: var(--sp-ink); background: var(--sp-field); outline: none; font-family: inherit; }
+.field-doc textarea:focus { border-color: var(--sp-ink-3); }
 .label-row { display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; color: var(--sp-ink-2); margin: 10px 0 6px; }
 .link { font-size: 10.5px; font-weight: 600; color: var(--sp-ink-2); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--sp-line); }
 .link:hover { color: var(--sp-ink); }

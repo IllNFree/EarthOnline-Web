@@ -12,7 +12,6 @@ import Modal from '../components/GlassBottomSheet.vue'
 import EntitySearchDialog from '../components/EntitySearchDialog.vue'
 import EntityRelationsPanel from '../components/EntityRelationsPanel.vue'
 import EmptyState from '../components/EmptyState.vue'
-import VirtualList from '../components/VirtualList.vue'
 
 const store = useAppStore()
 const dialog = useDialogStore()
@@ -75,6 +74,16 @@ const roots = computed(() => dailyTasks.value.concat(orphans.value))
 function visibleRoots() { return (hideDone.value ? roots.value.filter((t) => t.status !== 'done') : roots.value).filter(taskMatch) }
 function visibleTodo() { return (hideDone.value ? todoTasks.value.filter((t) => t.status !== 'done') : todoTasks.value).filter(taskMatch) }
 function statusLabel(s) { return (TASK_STATUS[s] || {}).label || s }
+// v3.1.1 Todo 卡片：快速切换完成态 + 逾期判定
+function toggleTodoDone(t) {
+  const next = t.status === 'done' ? 'active' : 'done'
+  store.updateTask(t.id, { status: next })
+  store.showToast(next === 'done' ? '已完成' : '已恢复为待办')
+}
+function isOverdue(t) {
+  if (!t.dueDate || t.status === 'done') return false
+  return t.dueDate < new Date().toISOString().slice(0, 10)
+}
 
 // 可选父任务：排除自身（防环）
 const parentOptions = computed(() => store.live.tasks.filter((t) => t.id !== editor.value.id && t.taskKind !== 'todo'))
@@ -186,25 +195,35 @@ function batchExport() {
       </EmptyState>
     </div>
 
-    <!-- Todo：虚拟滚动长列表（模块一：仅渲染视口内行，行高固定） -->
+    <!-- Todo：卡片式任务列表（v3.1.1 参考卡片式任务管理：标题/标签/截止/状态分层，已完成降对比） -->
     <div v-else>
       <div v-if="visibleTodo().length">
-        <div class="glass card todo-head">
-          <span>标题</span><span>截止</span><span>状态</span><span>操作</span>
+        <div class="todo-summary">
+          <span class="todo-summary__title">待办清单</span>
+          <span class="muted">{{ visibleTodo().filter((t) => t.status !== 'done').length }} 项待完成 / 共 {{ visibleTodo().length }} 项</span>
         </div>
-        <VirtualList :items="visibleTodo()" :item-height="56" :gap="8" :height="560">
-          <template #default="{ item: t }">
-            <div class="glass card todo-row">
-              <span class="todo-title">{{ t.title }}</span>
-              <span class="muted">{{ t.dueDate ? t.dueDate + (t.dueTime ? ' ' + t.dueTime : '') : '—' }}</span>
-              <span><span class="chip" :class="t.status">{{ statusLabel(t.status) }}</span></span>
-              <span class="row" style="gap:4px">
-                <button class="ghost-btn" title="编辑" @click="openEditor(t, null)"><Icon name="edit" :size="16" /></button>
-                <button class="ghost-btn" title="删除" @click="removeTodo(t.id)"><Icon name="trash" :size="16" /></button>
-              </span>
+        <div class="todo-list">
+          <div v-for="t in visibleTodo()" :key="t.id" class="glass card todo-card" :class="{ 'is-done': t.status === 'done' }">
+            <button class="todo-card__check" :class="{ on: t.status === 'done' }" :title="t.status === 'done' ? '标记未完成' : '标记完成'"
+              @pointerdown.stop @click.stop="toggleTodoDone(t)">
+              <Icon v-if="t.status === 'done'" name="check" :size="13" />
+            </button>
+            <div class="todo-card__main">
+              <div class="todo-card__title">{{ t.title }}</div>
+              <div class="todo-card__meta">
+                <span v-for="tag in (t.tags || [])" :key="tag" class="chip">{{ tag }}</span>
+                <span class="todo-card__due" :class="{ late: isOverdue(t) }">
+                  <Icon name="clock" :size="12" /> {{ t.dueDate ? t.dueDate + (t.dueTime ? ' ' + t.dueTime : '') : '无期限' }}
+                </span>
+                <span class="chip" :class="t.status">{{ statusLabel(t.status) }}</span>
+              </div>
             </div>
-          </template>
-        </VirtualList>
+            <div class="todo-card__ops">
+              <button class="ghost-btn" title="编辑" @pointerdown.stop @click.stop="openEditor(t, null)"><Icon name="edit" :size="16" /></button>
+              <button class="ghost-btn" title="删除" @pointerdown.stop @click.stop="removeTodo(t.id)"><Icon name="trash" :size="16" /></button>
+            </div>
+          </div>
+        </div>
       </div>
       <EmptyState v-else icon="checklist" title="还没有 Todo" subtitle="轻松搞定琐碎小事，把脑子里的杂事都倒出来吧。">
         <button class="btn" @click="openEditor(null, null)"><Icon name="plus" :size="16" /> 新建 Todo</button>
@@ -280,9 +299,21 @@ function batchExport() {
 .rel-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--eo-chip); color: var(--eo-ink); }
 .rel-chip.dir-in { background: rgba(44, 44, 44, .16); }
 .rel-dir { font-size: 10px; opacity: .7; }
-/* 模块一：Todo 虚拟滚动长列表布局 */
-.todo-head, .todo-row { display: grid; grid-template-columns: 1fr 130px 100px 90px; align-items: center; gap: 8px; padding: 10px 12px; }
-.todo-head { font-size: 12px; color: var(--eo-ink-soft); font-weight: 700; margin-top: 8px; }
-.todo-row { font-size: 14px; }
-.todo-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+/* v3.1.1 Todo 卡片式列表：标题/标签/截止/状态分层，呼吸感留白 */
+.todo-list { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; padding-right: 4px; }
+.todo-summary { display: flex; align-items: baseline; gap: 10px; margin: 10px 2px 4px; }
+.todo-summary__title { font-size: 16px; font-weight: 600; color: var(--eo-ink); }
+.todo-summary .muted { font-size: 12px; }
+.todo-card { display: flex; align-items: center; gap: 12px; padding: 14px 16px; min-height: 96px; box-sizing: border-box; transition: transform .18s ease, box-shadow .18s ease; }
+.todo-card:hover { transform: translateY(-2px); box-shadow: 0 10px 26px -16px rgba(44,44,44,.28); }
+.todo-card.is-done { opacity: .58; }
+.todo-card.is-done .todo-card__title { text-decoration: line-through; }
+.todo-card__check { flex: 0 0 24px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--eo-ink-soft); background: transparent; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.todo-card__check.on { background: #7E9A7E; border-color: #7E9A7E; color: #fff; }
+.todo-card__main { flex: 1; min-width: 0; }
+.todo-card__title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo-card__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.todo-card__due { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--eo-ink-soft); }
+.todo-card__due.late { color: #A97C72; }
+.todo-card__ops { display: flex; gap: 2px; flex: 0 0 auto; }
 </style>

@@ -5,6 +5,9 @@
 import { reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, ref, watch, watchEffect, nextTick } from 'vue'
 import Icon from '../components/Icon.vue'
 import SpaceCanvas from './components/SpaceCanvas.vue'
+import BookshelfFull from '../components/template/BookshelfFull.vue'
+import MediaFull from '../components/template/MediaFull.vue'
+import TravelFull from '../components/template/TravelFull.vue'
 import SpaceToolRail from './components/SpaceToolRail.vue'
 import SpaceInspector from './components/SpaceInspector.vue'
 import SpaceMinimap from './components/SpaceMinimap.vue'
@@ -38,7 +41,7 @@ const ui = reactive({
   // 多选模式：null 关闭 / 'click' 自定义多选（连续点选，不连线）/ 'box' 框选
   multiMode: null,
   stroke: { color: '#2C2C2C', width: 3, opacity: 1, dash: 'solid', smooth: 0.6 },
-  recognize: true,
+  recognize: false,
   mergeMode: false,
   selection: [],
   hoverId: null,
@@ -69,7 +72,7 @@ const canvasRef = ref(null)
 const inspectorRef = ref(null)
 const aiPanelRef = ref(null)
 const stageEl = ref(null)
-// 顶栏「更多」浮层：扁平模式 / 属性面板 / 快捷键
+// 顶栏「更多」浮层：省电模式 / 属性面板 / 快捷键
 const moreOpen = ref(false)
 const appStore = useAppStore()
 const dialog = useDialogStore()
@@ -264,6 +267,13 @@ const currentPath = computed(() => {
   return ws.pathOf(ws.currentId)
 })
 const rootName = computed(() => ws.spaces.root ? ws.spaces.root.name : '地球Online')
+// v3.1.2：模板空间用专用整页视图（bookshelf/media/travel），其余走画布
+const dedicatedMode = computed(() => {
+  ui.tick
+  const sp = ws.spaces[ws.currentId]
+  const m = sp && sp.viewMode
+  return (m === 'bookshelf' || m === 'media' || m === 'travel') ? m : 'canvas'
+})
 
 function enterSpace(id, opts = {}) {
   if (!ws.spaces[id] || id === ws.currentId) return
@@ -399,9 +409,35 @@ function applyLayout(mode = ui.layoutMode, scope = ui.layoutScope) {
   if (scope === 'local') {
     if (!selectedNodes.length) { toast('请先选中一个脑图节点'); return }
     roots = selectedNodes
+    if (!roots.some((r) => descendantsOf(r.id, all).size > 1)) {
+      toast('所选节点没有下级结构：先选中父卡，或改用「全局」排布')
+      return
+    }
   } else {
     roots = all.filter((n) => (n.childrenIds || []).length > 0)
-    if (!roots.length) { toast('当前空间还没有父子结构的节点'); return }
+    if (!roots.length) {
+      // 没有父子/连线结构：退回「按类型整齐排布」，保证「应用布局」始终有可见效果。
+      const cards = all.filter((n) => CARD_LIKE_KINDS.includes(n.kind))
+      if (cards.length < 2) { toast('当前空间卡片太少，无法排布'); return }
+      ws.pushUndo()
+      const minX = Math.min(...cards.map((n) => n.x))
+      const minY = Math.min(...cards.map((n) => n.y))
+      const moved = packCardsGrouped(cards, {
+        mode,
+        edges: edges,
+        gapX: Math.max(24, Math.round(ws.settings.spacing.node * 0.8)),
+        gapY: Math.max(24, Math.round(ws.settings.spacing.level * 0.45)),
+        minX, minY
+      })
+      ws.rebuildIndex()
+      ws.touch('layout:pack')
+      ui.tick++
+      canvasRef.value && canvasRef.value.invalidate()
+      // 排布后可能超出视口，自动适应一次，避免用户以为卡片“消失”
+      nextTick(() => { canvasRef.value && canvasRef.value.fitView() })
+      toast(moved > 0 ? '已按卡片类型整齐排布' : '卡片已经整齐，无需调整')
+      return
+    }
   }
   // 过滤被包含在其它选中根下的节点，避免重复布局
   if (scope === 'local') {
@@ -462,19 +498,37 @@ function packSpaceCards(spaceId, { silent = false, standaloneOnly = false } = {}
   // 有父子结构的空间只整理独立卡片，脑图子树保持拓扑
   if (standaloneOnly) cards = cards.filter((n) => !n.parentId && !(n.childrenIds || []).length)
   if (cards.length < 2) return 0
-  ws.pushUndo()
   const ids = new Set(cards.map((c) => c.id))
-  packCardsGrouped(cards, { edges: ws.edges.filter((e) => ids.has(e.fromId) && ids.has(e.toId)) })
+  ws.pushUndo()
+  const moved = packCardsGrouped(cards, { edges: ws.edges.filter((e) => ids.has(e.fromId) && ids.has(e.toId)) })
+  if (!moved) {
+    // 0 位移：撤销压栈回退，不 touch，避免"提示已整理但什么都没发生"
+    ws.history.pop()
+    return 0
+  }
   ws.rebuildIndex()
   ws.touch('layout:cards')
+  if (ws.spaces[spaceId]) ws.spaces[spaceId].cardsPackedV1 = true
   ui.tick++
-  canvasRef.value && canvasRef.value.invalidate()
-  if (!silent) toast('已整理「' + (ws.spaces[spaceId] ? ws.spaces[spaceId].name : '当前空间') + '」卡片布局')
-  return cards.length
+  if (canvasRef.value) { canvasRef.value.invalidate(); canvasRef.value.fitView() }
+  if (!silent) toast('已整理「' + (ws.spaces[spaceId] ? ws.spaces[spaceId].name : '当前空间') + '」' + moved + ' 组卡片（Ctrl+Z 可撤销）')
+  return moved
 }
 function tidyCurrentSpace() {
-  const n = packSpaceCards(ws.currentId)
-  if (!n) toast('当前空间还没有可整理的卡片')
+  // v3.1.1：主页也可整理——主页用设计版式重排（layoutDashboard force），子空间用类型分列+连线聚类
+  if (ws.currentId === 'root') {
+    ws.pushUndo()
+    const n = layoutDashboard(ws, { force: true })
+    ws.rebuildIndex()
+    ws.touch('home:tidy')
+    ui.tick++
+    if (canvasRef.value) { canvasRef.value.invalidate(); canvasRef.value.fitView() }
+    toast(n ? '已整理主页仪表盘布局（Ctrl+Z 可撤销）' : '主页布局已是最新的设计版式')
+    return
+  }
+  const hasTree = ws.nodes.some((n) => n.spaceId === ws.currentId && (n.childrenIds || []).length > 0)
+  const n = packSpaceCards(ws.currentId, { standaloneOnly: hasTree })
+  if (!n) toast(hasTree ? '当前布局已整理（脑图子树保持拓扑）' : '当前布局已整理，无需调整')
 }
 // 跨空间一键整理：主页保持精心设计的仪表盘版式，不参与重排
 function tidyAllSpaces() {
@@ -492,11 +546,12 @@ function tidyAllSpaces() {
   plan.forEach((p) => {
     total += packCardsGrouped(p.cards, { edges: ws.edges.filter((e) => edgeIds.has(e.fromId) && edgeIds.has(e.toId)) })
   })
+  if (!total) { ws.history.pop(); toast('所有空间布局已是最新，无需调整'); return }
   ws.rebuildIndex()
   ws.touch('layout:cards')
   ui.tick++
-  canvasRef.value && canvasRef.value.invalidate()
-  toast('已整理 ' + plan.length + ' 个空间共 ' + total + ' 张卡片（Ctrl+Z 可撤销）')
+  if (canvasRef.value) { canvasRef.value.invalidate(); canvasRef.value.fitView() }
+  toast('已整理 ' + plan.length + ' 个空间共 ' + total + ' 组卡片（Ctrl+Z 可撤销）')
 }
 // 「默认布局」按钮：把主页恢复成首次安装的仪表盘版式（可撤销）
 async function restoreDefaultLayout() {
@@ -520,13 +575,9 @@ async function restoreDefaultLayout() {
   }
   toast(n ? '已恢复主页默认布局' : '主页没有可重排的卡片')
 }
-function autoLayoutSpace(id) {
-  const sp = ws.spaces[id]
-  if (!sp || id === 'root' || sp.cardsPackedV1) return
-  // 有父子结构的空间（脑图 / 结构图）保持拓扑，只整理散落卡片
-  const hasTree = ws.nodes.some((n) => n.spaceId === id && (n.childrenIds || []).length > 0)
-  sp.cardsPackedV1 = true
-  packSpaceCards(id, { silent: true, standaloneOnly: hasTree })
+function autoLayoutSpace() {
+  // v3.1.1：取消首次进入静默整理。模板空间自带坐标，手动空间保留用户摆放；
+  // 「整理」按钮因此有真实工作可做，用户能看见布局变化。
 }
 
 // ---------- 编辑节点 ----------
@@ -939,6 +990,8 @@ function aiSummarize(id) {
 }
 // 工具条「脑图布局」：打开属性面板并直接定位到布局区块（而不是停在「画布设置」首页）
 function openLayoutPanel() {
+  // v3.1.5：再次点击同一入口＝关闭属性面板（toggle）
+  if (ui.inspector) { setInspector(false); return }
   setInspector(true)
   ui.layoutMode = ui.layoutMode || 'mindmap'
   nextTick(() => { if (inspectorRef.value) inspectorRef.value.openSection('layout') })
@@ -947,7 +1000,7 @@ function openHelp() { moreOpen.value = false; ui.helpOpen = true }
 
 const shortHelp = [
   ['V', '选择工具'], ['L', '连线模式'], ['空格 + 拖拽', '抓手漫游'], ['滚轮', '空白处缩放 / 堆叠卡片翻页'],
-  ['单击', '选中卡片'], ['长按拖拽', '移动卡片'], ['长按空白拖拽', '平移画布'], ['双击卡片', '编辑 / 卡片设置'],
+  ['单击', '选中卡片'], ['长按拖拽', '移动卡片'], ['长按空白拖拽', '平移画布'], ['双击卡片', '放大查看 / 编辑'],
   ['Tab', '创建子节点'], ['Enter', '创建同级节点'], ['双击节点', 'Markdown 编辑'],
   ['Delete', '删除节点（含子树）'], ['G', '组合选中节点'], ['Backspace', '返回上一级空间'],
   ['Esc', '返回根空间 / 清除选择'], ['1-5', '笔刷工具'], ['6-0', '直线/矩形/圆/柳叶刀/橡皮'],
@@ -959,19 +1012,24 @@ const shortHelp = [
   <div ref="stageEl" class="space-app" :class="{ 'is-lite': ui.lite, 'insp-open': ui.inspector }"
     @dragenter.prevent="onDragEnter" @dragover.prevent @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
 
-    <!-- 画布舞台 -->
-    <div class="canvas-region">
+    <!-- 画布舞台：普通空间；模板空间走专用整页视图（无卡片壳） -->
+    <div v-if="dedicatedMode === 'canvas'" class="canvas-region">
       <SpaceCanvas ref="canvasRef" :ws="ws" :ui="ui" :lite="ui.lite"
         @space-enter="enterSpace" @open-media="openMedia" @toast="toast" @space-new="openNewSpace()"
         @ai-summary="aiSummarize" @import-files="importFiles" @import-folder="importFolder"
         @tidy-current="tidyCurrentSpace" @tidy-all="tidyAllSpaces" />
+    </div>
+    <div v-else class="dedicated-region">
+      <BookshelfFull v-if="dedicatedMode === 'bookshelf'" />
+      <MediaFull v-else-if="dedicatedMode === 'media'" />
+      <TravelFull v-else-if="dedicatedMode === 'travel'" />
     </div>
 
     <!-- AI 助手：右侧可折叠浮层 -->
     <SpaceAiPanel ref="aiPanelRef" :open="ui.aiOpen" :ws="ws" :ui="ui"
       @toast="toast" @close="ui.aiOpen = false; ui.tick++" />
 
-    <!-- 顶栏 / 面包屑 -->
+    <!-- 顶栏 / 面包屑：所有空间（含模板整页）统一显示，用面包屑在顶部返回 -->
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark">EO</span>
@@ -992,7 +1050,7 @@ const shortHelp = [
       </nav>
 
       <!-- 工具条：原左侧竖栏，合并到顶栏中段 -->
-      <SpaceToolRail :ui="ui" @tool="pickTool" @new-note="newNote" @open-layout="openLayoutPanel"
+      <SpaceToolRail v-if="dedicatedMode === 'canvas'" :ui="ui" :current-id="ws.currentId" @tool="pickTool" @new-note="newNote" @open-layout="openLayoutPanel"
         @tidy="tidyCurrentSpace" @media="importFolder" @ai="toggleAiPanel" />
 
       <div class="top-actions">
@@ -1016,12 +1074,12 @@ const shortHelp = [
         </button>
         <!-- v2.1.0：低频开关收进「更多」，顶栏每个图标只代表一件事 -->
         <div class="more-anchor">
-          <button class="top-btn icon-only" :class="{ on: moreOpen }" title="更多：扁平模式 / 属性面板 / 快捷键" @click="moreOpen = !moreOpen">
+          <button class="top-btn icon-only" :class="{ on: moreOpen }" title="更多：省电模式 / 属性面板 / 快捷键" @click="moreOpen = !moreOpen">
             <Icon name="more" :size="16" />
           </button>
           <div v-if="moreOpen" class="more-pop">
             <button class="more-item" :class="{ on: ui.flat }" @click="ui.flat = !ui.flat; moreOpen = false">
-              <Icon name="waterfall" :size="15" /><span>扁平模式</span><em>{{ ui.flat ? '已开' : '已关' }}</em>
+              <Icon name="waterfall" :size="15" /><span>省电模式</span><em>{{ ui.flat ? '已开' : '已关' }}</em>
             </button>
             <button class="more-item" :class="{ on: ui.inspector }" @click="setInspector(!ui.inspector); moreOpen = false">
               <Icon name="columns" :size="15" /><span>属性面板</span><em>{{ ui.inspector ? '已开' : '已关' }}</em>
@@ -1040,17 +1098,17 @@ const shortHelp = [
     </header>
 
     <!-- 属性面板：可收起为右侧窄条，开合状态会记住 -->
-    <SpaceInspector v-if="ui.inspector" ref="inspectorRef" :ws="ws" :ui="ui" @edit="editNode" @layout="applyLayout"
+    <SpaceInspector v-if="ui.inspector && dedicatedMode === 'canvas'" ref="inspectorRef" :ws="ws" :ui="ui" @edit="editNode" @layout="applyLayout"
       @delete-selected="deleteSelected" @group="groupSelected" @duplicate="duplicateSelected"
       @fit="canvasRef && canvasRef.fitView()" @reset="canvasRef && canvasRef.resetView()"
       @import-folder="importFolder" @import-files="importFiles" @import-files-bg="onBackgroundFile"
       @new-space="openNewSpace()" @enter-space="enterSpace" @stress="stressTest" @toast="toast" />
-    <button v-if="!ui.inspector" class="insp-rail" title="展开属性面板" @click="setInspector(true)">
+    <button v-if="!ui.inspector && dedicatedMode === 'canvas'" class="insp-rail" title="展开属性面板" @click="setInspector(true)">
       <Icon name="columns" :size="15" /><span>属性面板</span>
     </button>
 
-    <!-- 底部左：缩放 -->
-    <div class="zoom-pill">
+    <!-- 底部左：缩放（仅画布） -->
+    <div v-if="dedicatedMode === 'canvas'" class="zoom-pill">
       <button class="zoom-btn" title="缩小" @click="canvasRef && canvasRef.zoomBy(1 / 1.2)"><Icon name="minus" :size="14" /></button>
       <button class="zoom-value" title="重置为 100%" @click="canvasRef && canvasRef.resetView()">{{ Math.round(ws.space.camera.s * 100) }}%</button>
       <button class="zoom-btn" title="放大" @click="canvasRef && canvasRef.zoomBy(1.2)"><Icon name="plus" :size="14" /></button>
@@ -1059,7 +1117,7 @@ const shortHelp = [
     </div>
 
     <!-- 多选操作条：框选 / 多选后随手可用，不必先去开属性面板 -->
-    <div v-if="ui.selection.length > 1" class="selbar">
+    <div v-if="dedicatedMode === 'canvas' && ui.selection.length > 1" class="selbar">
       <span class="selbar-n"><b>{{ ui.selection.length }}</b> 项已选</span>
       <span class="selbar-sep"></span>
       <button class="selbar-btn" @click="groupSelected">组合<em>G</em></button>
@@ -1069,7 +1127,7 @@ const shortHelp = [
       <button class="selbar-x" title="取消选择 (Esc)" @click="clearSelectionUI"><Icon name="close" :size="12" /></button>
     </div>
 
-    <div class="stage-meta">
+    <div v-if="dedicatedMode === 'canvas'" class="stage-meta">
       <span>{{ ws.stats().nodes }} 节点</span><i></i>
       <span>{{ ws.stats().drawings }} 笔画</span><i></i>
       <span>{{ currentPath.length }} 层空间</span>
@@ -1077,7 +1135,7 @@ const shortHelp = [
     </div>
 
     <!-- 迷你地图 -->
-    <div class="minimap-slot" v-if="ws.settings.minimap && ui.selection.length < 2">
+    <div class="minimap-slot" v-if="dedicatedMode === 'canvas' && ws.settings.minimap && ui.selection.length < 2">
       <SpaceMinimap :ws="ws" :ui="ui" :stage-w="stageSize.w" :stage-h="stageSize.h"
         @navigate="canvasRef && canvasRef.invalidate()" />
     </div>
@@ -1146,7 +1204,7 @@ const shortHelp = [
             <span class="help-key">{{ item[0] }}</span><span class="help-desc">{{ item[1] }}</span>
           </div>
         </div>
-        <p class="help-note">空白拖动平移 · 空白处滚轮缩放 · 单击选中卡片 · 拖到卡片中心 0.6 秒自动堆叠 · 堆叠组上滚轮翻页 · 双击卡片打开设置 · 右键元素调整图层</p>
+        <p class="help-note">空白拖动平移 · 空白处滚轮缩放 · 单击选中卡片 · 拖到卡片中心 0.6 秒自动堆叠 · 堆叠组上滚轮翻页 · 双击卡片放大查看/编辑（卡片设置在右侧属性面板）· 右键元素调整图层</p>
         <p class="help-note">堆叠规则：只有内容卡片能互相堆叠并统一为组顶尺寸，打散/移出会恢复原尺寸；空间卡是容器，彼此不堆叠，把卡片拖到空间卡上等于移入该空间。拖动时需停在目标卡片中心区域约 0.6 秒才会成堆，边缘掠过不会触发。</p>
       </div>
     </div>
@@ -1241,6 +1299,8 @@ const shortHelp = [
 }
 @keyframes appIn { from { opacity: 0; transform: scale(0.994) } to { opacity: 1; transform: none } }
 .canvas-region { position: absolute; inset: 0; }
+/* v3.1.2 模板专用整页视图：占满舞台，顶栏之下 */
+.dedicated-region { position: absolute; inset: 0; top: 54px; overflow: auto; box-sizing: border-box; background: var(--eo-bg); }
 
 .topbar {
   position: absolute; left: 0; right: 0; top: 0; height: 54px; z-index: 25;
@@ -1449,6 +1509,7 @@ const shortHelp = [
   .top-actions .top-btn.wide span { display: none; }
   .top-btn.icon-only { display: none; }
   .topbar { gap: 8px; padding: 0 10px; height: 50px; }
+  .dedicated-region { top: 50px; }
   .crumbs { font-size: 10px; }
   .zoom-pill { bottom: calc(env(safe-area-inset-bottom, 0px) + 96px); }
   .selbar { bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); max-width: calc(100vw - 24px); }

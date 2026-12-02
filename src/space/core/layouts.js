@@ -406,6 +406,8 @@ export function packCardsGrouped(nodes, opts = {}) {
   const minX = opts.minX ?? 0
   const minY = opts.minY ?? 0
   if (!nodes || nodes.length < 2) return 0
+  // v3.1.1：跨列累计真正发生位移的单元数（供 UI 判断整理是否有实效）
+  let totalMoved = 0
   // 1) 归并为「可整体移动的单元」：堆叠组算一个单元
   const units = []
   const seen = new Set()
@@ -449,8 +451,68 @@ export function packCardsGrouped(nodes, opts = {}) {
     cols.get(u.key).push(i)
   })
   const colOrder = Array.from(cols.keys()).sort((a, b) => cols.get(b).length - cols.get(a).length || (a < b ? -1 : 1))
+  const gapYB = opts.gapYBand ?? Math.max(60, gapY * 2)
+
+  // v3.1.6：无父子结构时，按用户选择的布局模式真正生效（不再一律左→右分列）
+  // 组织架构 / 树状图 = 自上而下分行；放射状 = 围绕圆心展开；逻辑图 = 左→右分层。
+  const moveUnit = (i, tx, ty) => {
+    const u = units[i]
+    const dx = tx - u.ax
+    const dy = ty - u.ay
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) totalMoved++
+    u.items.forEach((m) => { m.x = m.x + dx; m.y = m.y + dy })
+  }
+
+  if (opts.mode === 'org' || opts.mode === 'tree') {
+    // 自上而下：每种类型一行，行内从左到右
+    let y = minY
+    colOrder.forEach((key) => {
+      const idxs = cols.get(key).slice().sort((a, b) => (units[a].ax - units[b].ax) || (units[a].ay - units[b].ay))
+      let x = minX
+      let rowH = 0
+      idxs.forEach((i) => {
+        const u = units[i]
+        moveUnit(i, x, y)
+        x += u.w + gapX
+        rowH = Math.max(rowH, u.h)
+      })
+      y += rowH + gapYB
+    })
+    return totalMoved
+  }
+
+  if (opts.mode === 'radial') {
+    // 放射状：所有单元围绕中心均匀分布
+    const all = colOrder.reduce((acc, k) => acc.concat(cols.get(k)), [])
+    const cw = Math.max(...units.map((u) => u.w))
+    const chh = Math.max(...units.map((u) => u.h))
+    const cx = minX + cw / 2
+    const cy = minY + chh / 2
+    const radius = Math.max(260, all.length * 30)
+    all.forEach((i, idx) => {
+      const u = units[i]
+      const ang = (Math.PI * 2 * idx) / Math.max(1, all.length) - Math.PI / 2
+      const tx = cx + Math.cos(ang) * radius - u.w / 2
+      const ty = cy + Math.sin(ang) * radius - u.h / 2
+      moveUnit(i, tx, ty)
+    })
+    return totalMoved
+  }
+
+  const maxCols = Math.max(1, opts.maxCols ?? 5)
   let x = minX
+  let bandY = minY      // 当前「横带」的起始 y
+  let bandH = 0         // 当前横带内最高一列的高度
+  let colInBand = 0     // 当前横带已排的列数
   colOrder.forEach((key) => {
+    // v3.1.5：列数多时换行成网格 —— 否则每种类型各占一列且都从同一起点向下排，
+    // 会退化成「所有卡片并排成一条横线」（图1 反馈的问题）。
+    if (colInBand >= maxCols) {
+      x = minX
+      bandY += bandH + gapYB
+      bandH = 0
+      colInBand = 0
+    }
     const idxs = cols.get(key).slice()
     // 簇内按原阅读顺序；簇之间按规模降序
     idxs.sort((a, b) => (units[a].ay - units[b].ay) || (units[a].ax - units[b].ax))
@@ -464,7 +526,7 @@ export function packCardsGrouped(nodes, opts = {}) {
       .sort((a, b) => b.length - a.length)
       .reduce((acc, list) => acc.concat(list), [])
     const colW = Math.max(...idxs.map((i) => units[i].w))
-    let y = minY
+    let y = bandY
     ordered.forEach((i) => {
       const u = units[i]
       const dx = x + Math.round((colW - u.w) / 2) - u.ax
@@ -472,15 +534,19 @@ export function packCardsGrouped(nodes, opts = {}) {
       // 只对单元锚点做 5px 对齐，组内每一项用同一位移，堆叠错位（8px）不会被抹平
       const sx = Math.round((u.ax + dx) / 5) * 5 - u.ax
       const sy = dy
+      if (Math.abs(sx) > 0.5 || Math.abs(sy) > 0.5) totalMoved++
       u.items.forEach((m) => {
         m.x = m.x + sx
         m.y = m.y + sy
       })
       y += u.h + gapY
     })
+    bandH = Math.max(bandH, y - gapY - bandY)
     x += colW + gapX
+    colInBand++
   })
-  return units.length
+  // v3.1.1：返回真正发生位移的单元数，供 UI 判断整理是否有实效
+  return totalMoved
 }
 
 export function descendantsOf(rootId, nodes) {

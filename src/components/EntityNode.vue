@@ -93,7 +93,8 @@ const headLabel = computed(() => {
     const m = cardMeta(props.node.cardKind)
     return m ? m.label : '卡片'
   }
-  if (props.node.type === 'panel') return PANEL_LABEL[props.node.panelKind] || '数据面板'
+  // v3.1.1：模板面板可自定义标题（书架/影音库等），普通面板回退固定映射
+  if (props.node.type === 'panel') return props.node.title || PANEL_LABEL[props.node.panelKind] || '数据面板'
   return TYPE_LABEL[props.node.type] || props.node.type
 })
 // 模块二：头部线性图标（ArcMind 风格 —— 统一图标 + 标题）
@@ -472,7 +473,7 @@ const gameData = computed(() => {
 
       <!-- 数据面板（模块二：原数据中心看板搬到画布）；地图卡默认整卡拖动，由卡内锁按钮切换地图交互 -->
       <div v-else-if="node.type === 'panel'" class="nb-panel">
-        <CanvasPanelNode :kind="node.panelKind" :filter-tag="node.filterTag || ''" :cover-mode="node.coverMode || 'list'" />
+        <CanvasPanelNode :kind="node.panelKind" :filter-tag="node.filterTag || ''" :cover-mode="node.coverMode || 'list'" :title="node.title || ''" />
       </div>
 
       <!-- 卡片矩阵（17 种画布原生卡片） -->

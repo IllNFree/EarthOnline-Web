@@ -15,13 +15,14 @@ export function steamCover(appid, kind) {
   const id = String(appid || '')
   if (!id) return ''
   if (kind === 'portrait') return steamCoverHD(appid)
-  return 'https://cdn.cloudflare.steamstatic.com/steam/apps/' + id + '/header.jpg'
+  // v3.1.5 国内可达优先：eccdnx（Steam 国内 CDN）→ akamai → cloudflare
+  return 'https://media.st.dl.eccdnx.com/steam/apps/' + id + '/header.jpg'
 }
-// 高清竖版封面（满血 Haze 卡片主图）：优先 fastly，404 时回退 akamai，再回退 header（红线 3）。
+// 高清竖版封面：国内 CDN 优先（实测 250ms），失败回退 akamai / fastly。
 export function steamCoverHD(appid) {
   const id = String(appid || '')
   if (!id) return ''
-  return 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + id + '/library_600x900_2x.jpg'
+  return 'https://media.st.dl.eccdnx.com/steam/apps/' + id + '/library_600x900_2x.jpg'
 }
 export function steamCoverHDAlt(appid) {
   const id = String(appid || '')

@@ -5,7 +5,7 @@
 //      画布按节点 id + updatedAt 做 LWW，并用服务端 rev 做乐观并发控制（409 时合并重试一次）；
 //   3. 凭证只在浏览器内存/localStorage 存 token，第三方 client secret 永远留在服务端。
 import { mergeBackup } from './webdav.js'
-import { SPACE_STORAGE_KEY } from '../space/core/workspace.js'
+import { spaceStorageKey } from '../space/core/workspace.js'
 
 const CFG_KEY = 'eo_cloud_cfg_v1'
 // 后端地址：本地开发连本地 Node 服务；线上走 CloudBase 的 HTTP 访问服务域名
@@ -100,14 +100,19 @@ export async function cloudLogout(cfg) {
 }
 
 // ---------- 画布状态：按节点 id + updatedAt 做 LWW 合并 ----------
+// 多档案：画布存档键跟随当前档案（默认档案沿用旧键）
 function readSpaceRaw() {
   try {
-    const raw = localStorage.getItem(SPACE_STORAGE_KEY)
+    const raw = localStorage.getItem(spaceStorageKey())
     return raw ? JSON.parse(raw) : null
   } catch (e) { return null }
 }
 function writeSpaceRaw(obj) {
-  try { localStorage.setItem(SPACE_STORAGE_KEY, JSON.stringify(obj)) } catch (e) {}
+  try { localStorage.setItem(spaceStorageKey(), JSON.stringify(obj)) } catch (e) {}
+}
+// 当前档案 id（用于云端按档案隔离存储）
+function currentProfileId() {
+  try { return localStorage.getItem('eo_profile_active') || 'default' } catch (e) { return 'default' }
 }
 function lwwList(localArr, remoteArr) {
   const map = new Map()
@@ -161,8 +166,13 @@ export async function cloudSyncNow(store, cfgArg) {
   if (!pull.ok) return { ok: false, error: pull.error }
 
   const remote = pull.data && typeof pull.data === 'object' ? pull.data : {}
-  const remoteApp = remote.app || remote
-  const remoteSpace = remote.space || null
+  const pid = currentProfileId()
+  let remoteBuckets = (remote && typeof remote.profiles === 'object' && remote.profiles) ? Object.assign({}, remote.profiles) : {}
+  const bucket = remoteBuckets[pid] || null
+  // 兼容旧格式：只有顶层 app/space（老版本数据），且没有其他档案标记时按当前档案读取
+  const legacyUsable = !bucket && (!remote.profileId || remote.profileId === pid)
+  const remoteApp = bucket ? (bucket.app || {}) : (legacyUsable ? (remote.app || remote) : {})
+  const remoteSpace = bucket ? (bucket.space || null) : (legacyUsable ? (remote.space || null) : null)
 
   // 1) 合并应用数据（复用 WebDAV 的实体级合并语义）
   const { patch } = mergeBackup(store.data, remoteApp || {})
@@ -174,20 +184,28 @@ export async function cloudSyncNow(store, cfgArg) {
   const merged = mergeSpace(localSpace, remoteSpace)
   if (merged) writeSpaceRaw(merged)
 
-  // 3) 推送合并结果（带乐观并发：409 时再合并一次并重试）
+  // 3) 推送合并结果（按档案分片存储，带乐观并发：409 时再合并一次并重试）
   const payload = () => ({
     baseRev: cfg.lastRev || 0,
     updatedAt: new Date().toISOString(),
-    data: { app: store.data, space: readSpaceRaw() }
+    profileId: pid,
+    data: {
+      // 顶层保留当前档案快照，兼容旧客户端 / 旧数据读取
+      app: store.data,
+      space: readSpaceRaw(),
+      profiles: Object.assign({}, remoteBuckets, { [pid]: { app: store.data, space: readSpaceRaw() } })
+    }
   })
   let put = await api(cfg, 'PUT', '/api/sync', Object.assign(payload(), { baseRev: pull.rev }))
   if (put.status === 409 && put.data) {
     const serverData = put.data.data || {}
-    const { patch: p2 } = mergeBackup(store.data, serverData.app || {})
+    const sb = (serverData.profiles && serverData.profiles[pid]) || null
+    const { patch: p2 } = mergeBackup(store.data, (sb ? sb.app : serverData.app) || {})
     Object.keys(p2).forEach((k) => { store.data[k] = p2[k] })
     store.persist()
-    const mergedSpace = mergeSpace(readSpaceRaw(), serverData.space || null)
+    const mergedSpace = mergeSpace(readSpaceRaw(), (sb ? sb.space : serverData.space) || null)
     if (mergedSpace) writeSpaceRaw(mergedSpace)
+    remoteBuckets = Object.assign({}, serverData.profiles || {}, { [pid]: { app: store.data, space: readSpaceRaw() } })
     put = await api(cfg, 'PUT', '/api/sync', Object.assign(payload(), { baseRev: put.data.rev }))
   }
   if (!put.ok) return { ok: false, error: put.error }

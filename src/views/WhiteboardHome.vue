@@ -1391,7 +1391,7 @@ const drawTool = ref('pen')
 const drawColor = ref('#2C2C2C')
 const drawWidth = ref(3)
 const drawOpacity = ref(1)
-const drawRecognize = ref(true)
+const drawRecognize = ref(false)
 const drawLayerRef = ref(null)
 const DRAW_TOOLS = [
   { key: 'pen', label: '圆珠笔' }, { key: 'fountain', label: '钢笔' }, { key: 'pencil', label: '铅笔' },
@@ -1400,7 +1400,7 @@ const DRAW_TOOLS = [
   { key: 'scalpel', label: '柳叶刀' }, { key: 'tri', label: '三角' }, { key: 'star', label: '星形' }, { key: 'erase', label: '橡皮' }
 ]
 const DRAW_COLORS = ['#2C2C2C', '#8C8C8C', '#A97C72', '#7E9A7E', '#4A4A48', '#C7C4BE', '#333333']
-function toggleDraw() { drawMode.value = !drawMode.value; if (drawMode.value) store.showToast('绘图模式：在画布上自由绘制，松手自动识别形状') }
+function toggleDraw() { drawMode.value = !drawMode.value; if (drawMode.value) store.showToast('绘图模式：在画布上自由绘制，可手动开启「抬笔成型」') }
 function clearDraw() { if (drawLayerRef.value) drawLayerRef.value.clearSpace() }
 
 // ---- AI 命令面板 + 外部媒体扫描 ----
@@ -2011,7 +2011,7 @@ onDeactivated(() => { unregisterCanvas(); store.setQuickAdd(null); spaceDown.val
     <!-- 极简工具条：新建 / 绘图 / 导出（搜索在侧栏、适应视图在右下缩放控件，不在此重复） -->
     <div class="wb-dock glass">
       <button class="wb-btn primary" @click="openCreateAtCenter" title="新建卡片或便利贴"><Icon name="plus" :size="18" /></button>
-      <button class="wb-btn" :class="{ 'wb-btn--on': drawMode }" @click="toggleDraw" :title="drawMode ? '退出绘图' : '自由绘图（松手自动识别形状）'"><Icon name="pen" :size="16" /></button>
+      <button class="wb-btn" :class="{ 'wb-btn--on': drawMode }" @click="toggleDraw" :title="drawMode ? '退出绘图' : '自由绘图（可手动开启抬笔成型）'"><Icon name="pen" :size="16" /></button>
       <button class="wb-btn" @click="layoutOpen = true" title="智能布局：一键整理画布排布"><Icon name="layout" :size="16" /></button>
       <button class="wb-btn" @click="colorOpen = true" title="一键配色：为选中卡片分配协调配色"><Icon name="palette" :size="16" /></button>
       <button class="wb-btn" @click="doExport" title="导出只读 HTML"><Icon name="download" :size="16" /></button>

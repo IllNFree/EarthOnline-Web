@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
-import { loadState, saveState, resetAll, getStorageStats, requestPersist, setStorageErrorHandler } from '../lib/storage.js'
+import { loadState, saveState, resetAll, getStorageStats, requestPersist, setStorageErrorHandler, setStorageNamespace } from '../lib/storage.js'
+import { ensureRegistry, listProfiles, setActiveProfile, createProfile, renameProfile as renameProfileReg, softDeleteProfile, restoreProfile, profileStorageKey, profileMediaTag, daysLeft } from '../lib/profiles.js'
 import { defaultState, sanitizeState, todayStr, APP_INFO, trashList, bumpWebMilestone, defaultCanvasPanels, CANVAS_PANEL_KINDS, parseTagsInput, BUILTIN_PLUGINS } from '../lib/model.js'
 import { syncAchievements } from '../lib/achievements.js'
 import { searchAll } from '../lib/search.js'
@@ -22,6 +23,9 @@ export const useAppStore = defineStore('app', () => {
   const data = reactive(defaultState())
   const ready = ref(false)
   const theme = ref('auto') // light | dark | auto
+  // 多档案（地球Online）：注册表列表 + 当前档案 id
+  const profiles = ref([])
+  const activeProfileId = ref('default')
 
   // ===== 各 Slice 组装 =====
   const ui = createUISlice()
@@ -118,6 +122,11 @@ export const useAppStore = defineStore('app', () => {
   async function init() {
     const saved = (typeof localStorage !== 'undefined' && localStorage.getItem('eo_theme')) || 'auto'
     theme.value = saved
+    // v3.1.3 多档案：先确定注册表与当前档案命名空间，再读存档
+    const reg = ensureRegistry()
+    setStorageNamespace(profileStorageKey(reg.activeId), profileMediaTag(reg.activeId))
+    activeProfileId.value = reg.activeId
+    profiles.value = listProfiles(true)
     const s = await loadState()
     Object.assign(data, s)
     ;(data.plugins || []).forEach((p) => {
@@ -359,10 +368,79 @@ export const useAppStore = defineStore('app', () => {
     ui.showToast('已清空全部数据')
   }
 
+  // ===== 多档案（地球Online）：切换会重载页面，确保画布 / 内存状态完全重置 =====
+  function refreshProfiles() { profiles.value = listProfiles(true) }
+  async function switchProfile(id) {
+    if (!id || id === activeProfileId.value) return { ok: false, error: '已是当前档案' }
+    await persist.flushSave()
+    if (!setActiveProfile(id)) return { ok: false, error: '档案不存在' }
+    window.location.reload()
+    return { ok: true }
+  }
+  function addProfile(name) {
+    const p = createProfile(name)
+    refreshProfiles()
+    ui.showToast('已创建档案：' + p.name)
+    return p
+  }
+  function renameProfile(id, name) {
+    const ok = renameProfileReg(id, name)
+    if (ok) refreshProfiles()
+    return ok
+  }
+  function removeProfile(id) {
+    const r = softDeleteProfile(id)
+    if (r.ok) { refreshProfiles(); ui.showToast('档案已删除，30 天内可恢复') }
+    return r
+  }
+  function restoreProfileById(id) {
+    const r = restoreProfile(id)
+    if (r.ok) refreshProfiles()
+    return r
+  }
+
+  // ===== 多 Steam 账号：绑定信息存数据层，切换时写回 data.steam =====
+  function saveSteamAccount(cfgArg) {
+    const c = cfgArg || data.steam || {}
+    const steamId = String(c.steamId || '').trim()
+    if (!steamId) return null
+    const id = 'steam-' + steamId
+    const rec = {
+      id,
+      steamId,
+      name: String(c.name || '').trim() || (c.profile && c.profile.personaName) || ('Steam ' + steamId.slice(-4)),
+      apiKey: String(c.apiKey || ''),
+      proxy: String(c.proxy || ''),
+      avatar: (c.profile && c.profile.avatarFull) || '',
+      createdAt: todayStr()
+    }
+    if (!Array.isArray(data.steamAccounts)) data.steamAccounts = []
+    const i = data.steamAccounts.findIndex((a) => a.id === id)
+    if (i >= 0) data.steamAccounts[i] = Object.assign({}, data.steamAccounts[i], rec)
+    else data.steamAccounts.push(rec)
+    persist.persist()
+    return rec
+  }
+  function switchSteamAccount(id) {
+    const a = (data.steamAccounts || []).find((x) => x.id === id)
+    if (!a) return { ok: false, error: '账号不存在' }
+    ops.setSteamConfig(data, { apiKey: a.apiKey, steamId: a.steamId, proxy: a.proxy })
+    persist.persist()
+    ui.showToast('已切换到 ' + a.name)
+    return { ok: true }
+  }
+  function removeSteamAccount(id) {
+    data.steamAccounts = (data.steamAccounts || []).filter((a) => a.id !== id)
+    persist.persist()
+  }
+
   // ===== 主 store re-export：所有 slice 方法都挂载到 store 上，调用方 API 零变化 =====
   return {
     // 根级
     data, live, trashItems, ready, theme, syncError, onDataChanged,
+    // 多档案 / 多 Steam 账号
+    profiles, activeProfileId, switchProfile, addProfile, renameProfile, removeProfile, restoreProfileById,
+    profileDaysLeft: daysLeft, saveSteamAccount, switchSteamAccount, removeSteamAccount,
     // UI slice
     toast: ui.toast, aiHistory: ai.aiHistory, installPrompt: ui.installPrompt,
     online: ui.online, searchQuery: ui.searchQuery, searchOpen: ui.searchOpen, searchResults,

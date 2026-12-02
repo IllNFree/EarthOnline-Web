@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
@@ -12,6 +12,7 @@ import EntitySearchDialog from '../components/EntitySearchDialog.vue'
 import EntityRelationsPanel from '../components/EntityRelationsPanel.vue'
 import EmptyState from '../components/EmptyState.vue'
 import { BI_LINK_TYPES } from '../lib/bilink.js'
+import { isBook, isMedia } from '../lib/kinds.js'
 import { fetchLinkCover, faviconFor, coverFallback } from '../lib/cover.js'
 
 const store = useAppStore()
@@ -75,13 +76,24 @@ const items = computed(() => {
   if (tagFilter.value) list = list.filter((x) => (x.tags || []).includes(tagFilter.value))
   return list
 })
+// 背包收藏只收通用链接 / 文件 / 灵感；图书归书架、影视动漫音乐游戏归媒体库
+const generalCollections = computed(() => (store.live.collections || []).filter((x) => !isMedia(x) && !isBook(x)))
 const collections = computed(() => {
-  let list = store.live.collections
+  let list = generalCollections.value
   const q = kw.value.trim().toLowerCase()
   if (q) list = list.filter((x) => (x.title || '').toLowerCase().includes(q) || (x.description || '').toLowerCase().includes(q) || (x.url || '').toLowerCase().includes(q) || (x.tags || []).join(' ').toLowerCase().includes(q))
   if (tagFilter.value) list = list.filter((x) => (x.tags || []).includes(tagFilter.value))
   return list
 })
+// 长列表分批渲染：首屏 24 条，其余「加载更多」
+const PAGE = 24
+const visibleCount = ref(PAGE)
+const shownItems = computed(() => items.value.slice(0, visibleCount.value))
+const shownCollections = computed(() => collections.value.slice(0, visibleCount.value))
+const hasMoreItems = computed(() => items.value.length > visibleCount.value)
+const hasMoreCollections = computed(() => collections.value.length > visibleCount.value)
+function loadMore() { visibleCount.value += PAGE }
+watch([kw, tagFilter, sub, view], () => { visibleCount.value = PAGE })
 // 二次编辑（点击已有卡片打开编辑，支持替换封面 / 信息）
 const showEdit = ref(false)
 const editKind = ref('item')
@@ -123,7 +135,7 @@ function saveEdit() {
 const allTags = computed(() => {
   const s = new Set()
   store.live.items.forEach((x) => (x.tags || []).forEach((t) => s.add(t)))
-  store.live.collections.forEach((x) => (x.tags || []).forEach((t) => s.add(t)))
+  generalCollections.value.forEach((x) => (x.tags || []).forEach((t) => s.add(t)))
   return Array.from(s)
 })
 
@@ -231,7 +243,7 @@ async function del(kind, id) {
 <template>
   <div class="page wide">
     <PageHeader title="背包" v-model:query="kw" placeholder="搜索名称 / 标签…"
-      :subtitle="`共 ${store.live.items.length} 件物品 · ${store.live.collections.length} 份收藏`">
+      :subtitle="`共 ${store.live.items.length} 件物品 · ${generalCollections.length} 份收藏`">
       <template #actions>
         <button class="add-btn" @click="showAdd = true"><Icon name="plus" :size="16" /> 添加{{ sub === 'item' ? '物品' : '收藏' }}</button>
       </template>
@@ -254,19 +266,19 @@ async function del(kind, id) {
 
     <!-- 物品（已取消类型字段） -->
     <template v-if="sub === 'item'">
-      <div v-if="view === 'grid'" class="grid2">
-        <GlassCard v-for="it in items" :key="it.id" padding="10" glow @click="openEditItem(it)">
+      <div v-if="view === 'grid'" class="grid2 bk-grid">
+        <GlassCard v-for="it in shownItems" :key="it.id" class="bk-card" padding="10" glow @click="openEditItem(it)">
           <div style="position:relative">
-            <div v-if="it.cover" style="height:96px;border-radius:12px;background-size:cover;background-position:center" :style="{ backgroundImage: 'url(' + it.cover + ')' }"></div>
-            <div v-else class="avatar" style="height:96px;border-radius:12px;width:100%;background:var(--eo-chip);color:var(--eo-primary-deep)"><Icon name="backpack" :size="30" /></div>
-            <div style="font-weight:600;margin-top:8px">{{ it.name }}</div>
-            <div class="muted" style="font-size:12px">×{{ it.count }}<span v-if="(it.tags || []).length"> · {{ it.tags.join(' / ') }}</span></div>
+            <div v-if="it.cover" class="bk-cover" :style="{ backgroundImage: 'url(' + it.cover + ')' }"></div>
+            <div v-else class="bk-cover bk-cover-ph"><Icon name="backpack" :size="30" /></div>
+            <div class="bk-title">{{ it.name }}</div>
+            <div class="muted bk-desc">×{{ it.count }}<span v-if="(it.tags || []).length"> · {{ it.tags.join(' / ') }}</span></div>
             <button class="ghost-btn" style="position:absolute;right:0;top:0" @click.stop="del('item', it.id)"><Icon name="trash" :size="16" /></button>
           </div>
         </GlassCard>
       </div>
       <div v-else>
-        <GlassCard v-for="it in items" :key="it.id" style="margin:0 0 10px" @click="openEditItem(it)">
+        <GlassCard v-for="it in shownItems" :key="it.id" style="margin:0 0 10px" @click="openEditItem(it)">
           <div class="row" style="gap:10px;width:100%">
             <div v-if="it.cover" style="width:46px;height:46px;border-radius:12px;background-size:cover;background-position:center" :style="{ backgroundImage: 'url(' + it.cover + ')' }"></div>
             <span v-else class="avatar"><Icon name="backpack" :size="22" /></span>
@@ -275,6 +287,9 @@ async function del(kind, id) {
           </div>
         </GlassCard>
       </div>
+      <div v-if="hasMoreItems" class="bk-more">
+        <button class="btn ghost" @click="loadMore">加载更多（已显示 {{ shownItems.length }} / {{ items.length }}）</button>
+      </div>
       <EmptyState v-if="!items.length" icon="backpack" title="背包还空着" subtitle="把值得收藏的物件都收进来吧">
         <button class="btn" @click="showAdd = true"><Icon name="plus" :size="16" /> 添加你的第一件物品</button>
       </EmptyState>
@@ -282,24 +297,24 @@ async function del(kind, id) {
 
     <!-- 收藏（支持图片/音频/视频/PDF/文档文件与链接） -->
     <template v-else>
-      <div v-if="view === 'grid'" class="grid2">
-        <GlassCard v-for="c in collections" :key="c.id" padding="10" glow @click="openEditCollection(c)">
+      <div v-if="view === 'grid'" class="grid2 bk-grid">
+        <GlassCard v-for="c in shownCollections" :key="c.id" class="bk-card" padding="10" glow @click="openEditCollection(c)">
           <div style="position:relative">
-            <div v-if="c.cover" style="height:96px;border-radius:12px;background-size:cover;background-position:center" :style="{ backgroundImage: 'url(' + c.cover + ')' }"></div>
-            <div v-else-if="c.url" class="cover-fallback" :style="{ height: '96px', borderRadius: '12px', width: '100%', background: coverFallback(c.url).gradient }">{{ coverFallback(c.url).initial }}</div>
-            <div v-else class="avatar" style="height:96px;border-radius:12px;width:100%;background:var(--eo-chip);color:var(--eo-primary-deep)">
+            <div v-if="c.cover" class="bk-cover" :style="{ backgroundImage: 'url(' + c.cover + ')' }"></div>
+            <div v-else-if="c.url" class="bk-cover cover-fallback" :style="{ background: coverFallback(c.url).gradient }">{{ coverFallback(c.url).initial }}</div>
+            <div v-else class="bk-cover bk-cover-ph">
               <Icon :name="c.fileMeta ? mimeIcon(c.fileMeta.mime) : 'star'" :size="30" />
             </div>
-            <div style="font-weight:600;margin-top:8px">{{ c.title }}</div>
-            <div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-              <Icon v-if="c.fileMeta" :name="mimeIcon(c.fileMeta.mime)" :size="11" /> {{ c.fileMeta ? c.fileMeta.name + ' · ' + fmtSize(c.fileMeta.size) : (c.url || (c.content || '').slice(0, 30) || '—') }}
+            <div class="bk-title">{{ c.title }}</div>
+            <div class="muted bk-desc">
+              <Icon v-if="c.fileMeta" :name="mimeIcon(c.fileMeta.mime)" :size="11" /> {{ c.fileMeta ? c.fileMeta.name + ' · ' + fmtSize(c.fileMeta.size) : (c.url || (c.content || '') || '—') }}
             </div>
             <button class="ghost-btn" style="position:absolute;right:0;top:0" @click.stop="del('collection', c.id)"><Icon name="trash" :size="16" /></button>
           </div>
         </GlassCard>
       </div>
       <div v-else>
-        <GlassCard v-for="c in collections" :key="c.id" style="margin:0 0 10px" @click="openEditCollection(c)">
+        <GlassCard v-for="c in shownCollections" :key="c.id" style="margin:0 0 10px" @click="openEditCollection(c)">
           <div class="row" style="gap:10px;width:100%">
             <div v-if="c.cover" style="width:46px;height:46px;border-radius:12px;background-size:cover;background-position:center" :style="{ backgroundImage: 'url(' + c.cover + ')' }"></div>
             <span v-else-if="c.url" class="avatar cover-fallback" :style="{ background: coverFallback(c.url).gradient }">{{ coverFallback(c.url).initial }}</span>
@@ -312,6 +327,9 @@ async function del(kind, id) {
             <button class="ghost-btn" @click.stop="del('collection', c.id)"><Icon name="trash" :size="16" /></button>
           </div>
         </GlassCard>
+      </div>
+      <div v-if="hasMoreCollections" class="bk-more">
+        <button class="btn ghost" @click="loadMore">加载更多（已显示 {{ shownCollections.length }} / {{ collections.length }}）</button>
       </div>
       <EmptyState v-if="!collections.length" icon="star" title="还没有收藏" subtitle="链接、文件或灵感，都先收在这里">
         <button class="btn" @click="showAdd = true"><Icon name="plus" :size="16" /> 添加你的第一份收藏</button>
@@ -386,6 +404,13 @@ async function del(kind, id) {
 
 <style scoped>
 .ghost-btn { color: var(--eo-ink-soft); padding: 6px; }
+/* 固定竖版卡片：封面 3:4 完整显示，标题/说明各两行，网格内高度一致 */
+.bk-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.bk-more { display: flex; justify-content: center; margin: 18px 0 6px; }
+.bk-cover { width: 100%; aspect-ratio: 3 / 4; border-radius: 12px; background-size: contain; background-repeat: no-repeat; background-position: center; background-color: var(--eo-chip); }
+.bk-cover-ph { display: flex; align-items: center; justify-content: center; color: var(--eo-primary-deep); }
+.bk-title { font-weight: 600; margin-top: 8px; line-height: 1.35; min-height: 2.7em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bk-desc { font-size: 12px; line-height: 1.4; min-height: 2.8em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
 .cover-fallback { display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 26px; }
 .rel-block { border-top: 1px dashed var(--eo-glass-border); margin-top: 12px; padding-top: 12px; }
 .rel-block-head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 13px; margin-bottom: 8px; }

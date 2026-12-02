@@ -7,6 +7,7 @@
 import { ref, computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { todayStr } from '../lib/model.js'
+import { clearOnlineCache } from '../lib/onlineCache.js'
 import { chat } from '../lib/ai.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -25,20 +26,6 @@ const overview = computed(() => ([
   { icon: 'map-pin', label: '足迹', value: store.live.locations.length, sub: '个地点' },
   { icon: 'trophy', label: '成就', value: store.data.achievements.length, sub: '项已解锁' }
 ]))
-
-// v3.1.0：标签分布（全库统一按 tags[] 聚合，旧档回退 category）
-const tagDistribution = computed(() => {
-  const m = {}
-  const bump = (rec) => {
-    const tags = (Array.isArray(rec && rec.tags) && rec.tags.length) ? rec.tags : (rec && rec.category ? [rec.category] : [])
-    tags.forEach((tag) => { if (tag) m[tag] = (m[tag] || 0) + 1 })
-  }
-  ;['tasks', 'memos', 'items', 'collections', 'photos'].forEach((key) => store.live[key].forEach(bump))
-  ;((store.data.ledger && store.data.ledger.records) || []).forEach(bump)
-  const list = Object.entries(m).map(([tag, n]) => ({ tag, n })).sort((a, b) => b.n - a.n).slice(0, 12)
-  const max = Math.max(1, ...list.map((x) => x.n))
-  return { list, max }
-})
 
 // ================= 周期报告：日报 / 周报 / 月报 / 年报 =================
 const period = ref('daily')
@@ -202,11 +189,21 @@ async function generateReport() {
   store.bumpMilestone('periodReport')
 }
 function clearAi() { aiReport.value = null; aiError.value = '' }
+
+// 在线搜索缓存清理：书架/媒体库/旅行地理编码共用同一份本地缓存
+function onClearCache() {
+  clearOnlineCache()
+  store.showToast && store.showToast('已清除在线搜索缓存，下次会重新联网获取')
+}
 </script>
 
 <template>
   <div class="page wide">
-    <PageHeader title="数据中心" subtitle="今天 · 这周 · 这一年的生活切片" />
+    <PageHeader title="数据中心" subtitle="今天 · 这周 · 这一年的生活切片">
+      <template #actions>
+        <button class="chip" title="清除在线搜索的本地缓存" @click="onClearCache"><Icon name="trash" :size="13" /> 清除在线缓存</button>
+      </template>
+    </PageHeader>
     <!-- 六宫格概览 -->
     <div class="grid3">
       <div v-for="o in overview" :key="o.label" class="glass card stat-card" style="margin:0;padding:14px">
@@ -218,19 +215,6 @@ function clearAi() { aiReport.value = null; aiError.value = '' }
         <div class="muted" style="font-size:11px">{{ o.sub }}</div>
       </div>
     </div>
-
-    <!-- v3.1.0 标签分布：全库统一分类概念 -->
-    <div class="section-title">标签分布</div>
-    <div class="glass card" v-if="tagDistribution.list.length" style="padding:14px">
-      <div v-for="t in tagDistribution.list" :key="t.tag" class="row" style="gap:10px;margin-bottom:7px">
-        <span style="min-width:80px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.tag }}</span>
-        <span style="flex:1;height:8px;border-radius:999px;background:var(--eo-chip);overflow:hidden">
-          <i style="display:block;height:100%;background:var(--eo-primary-deep);border-radius:999px" :style="{ width: (t.n / tagDistribution.max * 100) + '%' }"></i>
-        </span>
-        <span class="muted" style="font-size:12px;min-width:24px;text-align:right">{{ t.n }}</span>
-      </div>
-    </div>
-    <EmptyState v-else icon="tag" title="还没有标签" subtitle="给任务、笔记、收藏等打上标签，这里会显示全库分布" />
 
     <!-- 周期报告：日报 / 周报 / 月报 / 年报（AI 统一生成 + 本地聚合兜底） -->
     <div class="section-title">周期报告</div>

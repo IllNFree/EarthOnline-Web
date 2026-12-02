@@ -15,6 +15,7 @@ import BearEgg from '../components/BearEgg.vue'
 import Modal from '../components/GlassBottomSheet.vue'
 import MarkdownView from '../components/MarkdownView.vue'
 import EmptyState from '../components/EmptyState.vue'
+import ProfileSwitcher from '../components/ProfileSwitcher.vue'
 
 const store = useAppStore()
 const dialog = useDialogStore()
@@ -852,6 +853,8 @@ function saveEdit() {
             </span>
           </div>
         </section>
+        <!-- v3.1.4 地球档案切换：从导航栏移至个人主页 -->
+        <ProfileSwitcher />
       </aside>
     </div>
 

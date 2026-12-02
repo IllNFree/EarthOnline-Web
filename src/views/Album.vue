@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
@@ -48,6 +48,13 @@ const photos = computed(() => {
   if (tagFilter.value) list = list.filter((p) => (p.tags || []).includes(tagFilter.value))
   return list
 })
+// v3.1.1：渐进渲染，避免大量 base64 图片同时解码卡顿
+const PAGE = 60
+const visibleCount = ref(PAGE)
+const visiblePhotos = computed(() => photos.value.slice(0, visibleCount.value))
+const hasMore = computed(() => photos.value.length > visibleCount.value)
+function loadMore() { visibleCount.value += PAGE }
+watch([kw, tagFilter], () => { visibleCount.value = PAGE })
 // 二次编辑 / 替换：点击已有照片（非批量）打开编辑弹窗
 function openEdit(p) {
   editPhoto.value = p
@@ -177,9 +184,9 @@ function batchDelete() {
     </PageHeader>
 
     <div class="grid3">
-      <div v-for="p in photos" :key="p.id" class="thumb-round photo-card" style="position:relative;cursor:pointer"
+      <div v-for="p in visiblePhotos" :key="p.id" class="thumb-round photo-card" style="position:relative;cursor:pointer;content-visibility:auto;contain-intrinsic-size:180px"
            @click="batchMode ? toggleSelect(p.id) : openEdit(p)">
-        <img :src="p.dataUrl" class="cover-img" />
+        <img :src="p.dataUrl" class="cover-img" loading="lazy" decoding="async" />
         <div v-if="batchMode" style="position:absolute;top:6px;left:6px">
           <span class="chip" :style="selected.has(p.id) ? 'background:var(--eo-primary);color:#fff' : 'background:transparent;border:1px solid var(--eo-glass-border)'">
             <Icon v-if="selected.has(p.id)" name="check" :size="14" />
@@ -187,6 +194,9 @@ function batchDelete() {
         </div>
         <div v-if="p.name" class="photo-card__name">{{ p.name }}</div>
       </div>
+    </div>
+    <div v-if="hasMore" class="row" style="justify-content:center;margin:14px 0">
+      <button class="btn ghost" @click="loadMore">加载更多（已显示 {{ visiblePhotos.length }} / {{ photos.length }}）</button>
     </div>
     <EmptyState v-if="!photos.length" icon="album" title="还没有照片" subtitle="上传一张照片，把值得记住的瞬间存进相册。">
       <button class="btn" @click="showAdd = true"><Icon name="plus" :size="16" /> 添加照片</button>

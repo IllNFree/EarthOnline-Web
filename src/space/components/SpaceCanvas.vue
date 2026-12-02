@@ -7,16 +7,18 @@ import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } from
 import Icon from '../../components/Icon.vue'
 import CanvasPanelNode from '../../components/CanvasPanelNode.vue'
 import CanvasCardBody from '../../components/CanvasCardBody.vue'
+import CardDetailOverlay from './CardDetailOverlay.vue'
 import { SpaceRenderer, preloadImage } from '../core/renderer.js'
 import { CARD_SWATCHES } from '../core/homeSeed.js'
 import { defaultCardData } from '../../lib/cardMatrix.js'
+import { todayStr } from '../../lib/model.js'
 import { screenToWorld, zoomAt, clampScale, animateCamera, visibleWorldRect } from '../core/camera.js'
 import { recognizeStroke } from '../core/recognizer.js'
 import { FpsMeter } from '../core/perf.js'
 import { parse } from 'marked'
 import { useAppStore } from '../../stores/app.js'
 import { usePreview } from '../../stores/preview.js'
-import { entityOf, unlinkEdge } from '../core/entityRefs.js'
+import { entityOf, unlinkEdge, setNodeEntity } from '../core/entityRefs.js'
 import { applySpaceTemplate } from '../core/workspace.js'
 
 // 竖屏：单指空白直接平移 + 降低同屏 DOM 卡上限（流畅性）
@@ -127,7 +129,28 @@ function resolveCardClick(press) {
   }
   if (!props.ui.selection.includes(n.id)) selectOnly(n.id)
 }
-const cardSettings = reactive({ open: false, nodeId: null, title: '', color: '', w: 0, h: 0, cardKind: null, body: '' })
+// 双击卡片：画布内居中放大详情浮层（卡片设置已迁移到右侧属性面板）
+const detail = reactive({ open: false, nodeId: '' })
+const detailNode = computed(() => (detail.open && detail.nodeId ? props.ws.nodeById(detail.nodeId) : null))
+function openDetail(n) {
+  if (editor.open) closeEditor()
+  detail.nodeId = n.id
+  detail.open = true
+  selectOnly(n.id)
+  invalidate()
+}
+function closeDetail() {
+  detail.open = false
+  detail.nodeId = ''
+}
+function onDetailEdit(id) {
+  closeDetail()
+  nextTick(() => openEditor(id))
+}
+function onDetailPatch(patch) {
+  const n = detailNode.value
+  if (n && n.kind === 'card') patchCard(n, patch)
+}
 const groupEdit = reactive({ open: false, id: null, name: '', x: 0, y: 0 })
 const dropSpaceName = ref('')
 // ---------- 空空间引导卡（首次出现，可关闭，localStorage 记忆） ----------
@@ -257,7 +280,7 @@ function spaceNodeAtPoint(p) {
   }
   return null
 }
-// 拖放目标空间卡：指针命中优先；否则看被拖卡片的中心是否落在空间卡上
+// 拖放目标空间卡（文件夹）：指针命中优先；否则被拖卡片与空间卡重合面积 ≥ 80% 即可投放
 // （用户常从卡片边角抓起，指针可能落在卡外，但卡片本身已盖在空间卡上）
 function spaceNodeForDrop(p, ids) {
   const hit = spaceNodeAtPoint(p)
@@ -271,6 +294,10 @@ function spaceNodeForDrop(p, ids) {
     for (const id of ids) {
       const m = props.ws.nodeById(id)
       if (!m || m.kind === 'space') continue
+      const ix = Math.max(0, Math.min(m.x + m.w, n.x + n.w) - Math.max(m.x, n.x))
+      const iy = Math.max(0, Math.min(m.y + m.h, n.y + n.h) - Math.max(m.y, n.y))
+      const overlap = (ix * iy) / Math.max(1, m.w * m.h)
+      if (overlap >= 0.8) return n
       const cx = m.x + m.w / 2
       const cy = m.y + m.h / 2
       if (cx >= n.x && cx <= n.x + n.w && cy >= n.y && cy <= n.y + n.h) return n
@@ -340,9 +367,9 @@ const PANEL_COLORS = {
 // 文件夹页：9 项 3×3 —— 空间 / 组 / 任务单 / 待办集 / 背包 / 收藏夹 / 笔记本 / 相册 / 账本
 const FOLDER_TYPES = computed(() => [
   { key: '__space', label: '空间', icon: 'folder', desc: '新建子空间，双击空间卡进入', type: 'space' },
-  { key: '__tpl_bookshelf', label: '书架', icon: 'book', desc: '模板：收藏封面墙 + 读书笔记', type: 'spaceTemplate' },
-  { key: '__tpl_media', label: '媒体库', icon: 'music', desc: '模板：影音封面墙 + 音乐卡', type: 'spaceTemplate' },
-  { key: '__tpl_travel', label: '旅行规划', icon: 'map-pin', desc: '模板：地图 + 行程清单 + 相册', type: 'spaceTemplate' },
+  { key: '__tpl_bookshelf', label: '书架', icon: 'book', desc: 'HiLighter 封面墙 + 统计栏 + 进度条 + 读书笔记', type: 'spaceTemplate' },
+  { key: '__tpl_media', label: '媒体库', icon: 'music', desc: '统计看板 + 最近加入/待体验/正在进行 + 音乐卡', type: 'spaceTemplate' },
+  { key: '__tpl_travel', label: '旅行规划', icon: 'map-pin', desc: '旅行看板 + 目的地地图 + 行程日历', type: 'spaceTemplate' },
   { key: '__group', label: '组', icon: 'layers', desc: '虚线分类容器，把卡片拖进来收纳', type: 'group', w: 300, h: 220 },
   { key: 'task', label: '任务单', icon: 'tasks', desc: '任务清单与截止日期', type: 'panel', w: 368, h: 208 },
   { key: 'todo', label: '待办集', icon: 'checklist', desc: '待办分组', type: 'panel', w: 368, h: 208 },
@@ -361,13 +388,13 @@ const NOTE_SUB_TYPES = [
 const SINGLE_TYPES = computed(() => {
   const hidden = props.ui.hiddenPanelKinds || []
   const list = [
-    { key: 'task', label: '任务', icon: 'tasks', desc: '任务清单与截止日期', type: 'panel', w: 368, h: 208 },
-    { key: 'todo', label: 'Todo', icon: 'checklist', desc: '待办分组', type: 'panel', w: 368, h: 208 },
-    { key: 'backpack', label: '物品', icon: 'backpack', desc: '物品分类统计（属于背包）', type: 'panel', w: 280, h: 208 },
-    { key: 'collections', label: '收藏', icon: 'star', desc: '收藏清单（属于背包）', type: 'panel', w: 280, h: 208 },
+    { key: 'task', label: '任务', icon: 'tasks', desc: '直接新建一条任务卡片', type: 'single', entity: 'task', w: 268, h: 168, color: '#79B596' },
+    { key: 'todo', label: 'Todo', icon: 'checklist', desc: '直接新建一条待办卡片', type: 'single', entity: 'todo', w: 268, h: 168, color: '#79B596' },
+    { key: 'backpack', label: '物品', icon: 'backpack', desc: '直接新建一件物品卡片', type: 'single', entity: 'item', w: 268, h: 168, color: '#B58BD8' },
+    { key: 'collections', label: '收藏', icon: 'star', desc: '直接新建一条收藏卡片', type: 'single', entity: 'collection', w: 268, h: 168, color: '#9C8FD1' },
     { key: '__notes', label: '笔记', icon: 'note', desc: '文档卡 / 便利贴，点选后二选一', type: 'none' },
     { key: 'image', label: '图片', icon: 'image', desc: '单张图片，点击查看大图', type: 'card', w: 248, h: 196, color: '#CFC8BA' },
-    { key: 'ledger', label: '记账', icon: 'wallet', desc: '近期收支明细', type: 'panel', w: 368, h: 208 },
+    { key: 'ledger', label: '记账', icon: 'wallet', desc: '直接新建一条记账卡片', type: 'single', entity: 'ledger', w: 268, h: 168, color: '#9C8FD1' },
     { key: 'audio', label: '音乐', icon: 'music', desc: '单卡歌单：本地 / 收藏 / 网易云', type: 'card', w: 292, h: 188, color: '#B3201F' },
     { key: 'clock', label: '时间', icon: 'clock', desc: '实时本地时间', type: 'card', w: 236, h: 132, color: '#2C2C2C' },
     { key: 'calendar', label: '日历', icon: 'calendar', desc: '月历 + 当日任务/Todo/记账', type: 'panel', w: 620, h: 440 },
@@ -567,7 +594,10 @@ onUnmounted(() => {
 })
 
 function onSpaceKey(e) {
-  if (e.type === 'keydown' && e.key === 'Escape' && newMenu.open) { newMenu.open = false; return }
+  if (e.type === 'keydown' && e.key === 'Escape') {
+    if (detail.open) { detail.open = false; detail.nodeId = ''; return }
+    if (newMenu.open) { newMenu.open = false; return }
+  }
   if (e.code === 'Space' && !props.ui.editing) {
     if (e.type === 'keydown') spaceDown = true
     else spaceDown = false
@@ -654,7 +684,6 @@ function onPointerDown(e) {
   const t0 = e.target
   if (t0 && t0.closest && t0.closest('[data-sp-ui],button,input,textarea,select,a,label')) return
   if (newMenu.open) newMenu.open = false
-  if (cardSettings.open) closeCardSettings()
   if (groupEdit.open) groupEdit.open = false
   closeCtxMenu()
   closeEditorOnBlur(e)
@@ -682,11 +711,12 @@ function onPointerDown(e) {
 
   // 选择工具 / 文本工具
   const handle = handleAt(p)
-  if (handle && props.ui.selection.length === 1) {
-    const id = props.ui.selection[0]
-    const n = props.ws.nodeById(id)
-    if (handle.type === 'resize') { startResize(n, handle.corner, sp) ; return }
-    if (handle.type === 'connect') { startConnect(n, handle.side) ; return }
+  if (handle) {
+    if (handle.type === 'resize' && handle.group) {
+      const g = props.ws.groups[handle.group]; if (g) startGroupResize(p, g, handle.corner); return
+    }
+    if (handle.type === 'resize') { startResize(props.ws.nodeById(props.ui.selection[0]), handle.corner, sp) ; return }
+    if (handle.type === 'connect') { startConnect(props.ws.nodeById(props.ui.selection[0]), handle.side) ; return }
   }
   const hit = props.ws.hitTest(p.x, p.y)
   if (hit) {
@@ -834,6 +864,56 @@ function onPointerMove(e) {
     invalidate()
     return
   }
+  if (drag.mode === 'group-resize') {
+    const camS = props.ws.space.camera.s
+    const st = drag.groupResize
+    const r = st.rect
+    let dw = dxScreen / camS, dh = dyScreen / camS
+    const c = st.corner
+    if (c === 'nw' || c === 'sw') dw = -dw
+    if (c === 'nw' || c === 'ne') dh = -dh
+    let nw = Math.max(st.minW || 160, r.w + dw)
+    let nh = Math.max(st.minH || 120, r.h + dh)
+    if (props.ws.settings.snap) { nw = Math.round(nw / 10) * 10; nh = Math.round(nh / 10) * 10 }
+    const sx = nw / r.w, sy = nh / r.h
+    let nx = (c === 'nw' || c === 'sw') ? r.x + r.w - nw : r.x
+    let ny = (c === 'nw' || c === 'ne') ? r.y + r.h - nh : r.y
+    if (props.ws.settings.snap) { nx = Math.round(nx / 10) * 10; ny = Math.round(ny / 10) * 10 }
+    st.group.x = nx; st.group.y = ny; st.group.w = nw; st.group.h = nh
+    // 堆叠成员：统一尺寸 + 固定 18px 错位，缩放后重排，避免破坏 stack 不变量
+    const stackSizes = new Map()
+    const stackAnchors = new Map()
+    st.members.forEach((m) => {
+      if (!m.stackId) return
+      stackSizes.set(m.stackId, { w: Math.max(120, Math.round(m.w * sx)), h: Math.max(64, Math.round(m.h * sy)) })
+      if (!stackAnchors.has(m.stackId) || (m.stackIdx || 0) < (stackAnchors.get(m.stackId).stackIdx || 0)) stackAnchors.set(m.stackId, m)
+    })
+    st.members.forEach((m) => {
+      const n = props.ws.nodeById(m.id)
+      if (!n) return
+      n.x = Math.round(nx + (m.x - r.x) * sx)
+      n.y = Math.round(ny + (m.y - r.y) * sy)
+      if (m.stackId && stackSizes.has(m.stackId)) {
+        const sz = stackSizes.get(m.stackId)
+        n.w = sz.w; n.h = sz.h
+        // 18px 错位用 stackIdx 相对锚点，避免双重偏移
+        const anchor = stackAnchors.get(m.stackId) || m
+        const aax = nx + (anchor.x - r.x) * sx
+        const aay = ny + (anchor.y - r.y) * sy
+        const idx = Number(m.stackIdx || 0) - Number(anchor.stackIdx || 0)
+        n.x = Math.round(aax + idx * 18); n.y = Math.round(aay + idx * 18)
+        if (n.origW) n.origW = sz.w
+        if (n.origH) n.origH = sz.h
+      } else {
+        n.w = Math.max(120, Math.round(m.w * sx))
+        n.h = Math.max(64, Math.round(m.h * sy))
+      }
+    })
+    drag.moved = true
+    props.ui.tick++
+    invalidate()
+    return
+  }
   if (drag.mode === 'draw') {
     updateDraw(p)
     return
@@ -889,6 +969,9 @@ function onPointerUp(e) {
     dropSpaceName.value = ''
   } else if (mode === 'resize') {
     if (drag.moved) { props.ws.rebuildIndex(); props.ws.saveDebounced() }
+  } else if (mode === 'group-resize') {
+    if (drag.moved) { props.ws.rebuildIndex(); props.ws.touch('group:resize'); props.ws.saveDebounced() }
+    drag.groupResize = null
   } else if (mode === 'marquee') {
     finishMarquee(e.shiftKey)
   } else if (mode === 'draw') {
@@ -993,7 +1076,6 @@ function onCardPointerDown(e, n) {
   e.preventDefault()
   closeCtxMenu()
   if (editor.open) closeEditor()
-  if (cardSettings.open) closeCardSettings()
   const sp = screenPoint(e)
   const p = toWorld(sp.x, sp.y)
   if (spaceDown) {
@@ -1038,7 +1120,7 @@ function patchCard(n, patch) {
 // DOM 卡片内容版本：patch 后自增，CanvasCardBody 依赖它重新计算
 const cardRev = reactive({})
 function bumpCardRev(id) { cardRev[id] = (cardRev[id] || 0) + 1 }
-// ---------- 双击数据卡片：便利贴直接编辑文字，其余打开卡片设置 ----------
+// ---------- 双击卡片：堆叠展开 / 其余一律打开详情浮层 ----------
 // 堆叠组：双击水平展开 / 再次双击收起（150ms 过渡），滚轮翻页不受影响
 const expandedStacks = ref([])
 const stackAnim = ref(false)
@@ -1056,47 +1138,11 @@ function toggleStackExpand(stackId) {
 }
 function onCardDblClick(e, n) {
   if (!n) return
+  // 连线模式下双击只用于连续选卡连线，不打开详情
+  if (props.ui.linkMode) return
+  if (n.cardKind === 'audio') { location.hash = '#/music'; return }
   if (n.stackId) { toggleStackExpand(n.stackId); return }
-  if (n.kind === 'memo') { openEditor(n.id); return }
-  openCardSettings(e, n)
-}
-// ---------- 卡片设置（双击数据卡片） ----------
-function openCardSettings(e, n) {
-  if (e && e.stopPropagation) e.stopPropagation()
-  if (editor.open) closeEditor()
-  cardSettings.open = true
-  cardSettings.nodeId = n.id
-  cardSettings.title = n.title || ''
-  cardSettings.color = n.color || CARD_SWATCHES[0]
-  cardSettings.w = n.w
-  cardSettings.h = n.h
-  cardSettings.cardKind = n.cardKind || null
-  cardSettings.body = (n.cardData && n.cardData.body) || ''
-  invalidate()
-}
-function closeCardSettings() {
-  cardSettings.open = false
-  cardSettings.nodeId = null
-}
-function applyCardSettings() {
-  const n = cardSettings.nodeId ? props.ws.nodeById(cardSettings.nodeId) : null
-  if (!n) { closeCardSettings(); return }
-  const patch = {
-    title: cardSettings.title,
-    color: cardSettings.color,
-    w: Math.max(120, Math.round(cardSettings.w || n.w)),
-    h: Math.max(64, Math.round(cardSettings.h || n.h))
-  }
-  // 文档卡：正文跟随设置保存
-  if (n.cardKind === 'doc') patch.cardData = { ...(n.cardData || {}), body: cardSettings.body }
-  props.ws.updateNode(n.id, patch)
-  if (n.cardKind === 'doc') bumpCardRev(n.id)
-  props.ws.rebuildIndex()
-  props.ws.saveNow()
-  props.ui.tick++
-  invalidate()
-  emit('toast', '卡片设置已保存')
-  closeCardSettings()
+  openDetail(n)
 }
 // 整理空间卡内部卡片：把落在卡内的卡片按行铺成统一间距网格（可撤销）
 function tidySpace(n) {
@@ -1351,6 +1397,26 @@ function ensureHistory() {
   drag.historyReady = true
   props.ws.pushUndo()
 }
+// v3.1.4 组缩放与卡片统一：选中组后 handleAt 返回组框四角 resize 手柄 → startGroupResize
+function startGroupResize(p, g, corner) {
+  const b = props.ws.groupRect(g.id)
+  if (!b || b.w < 1 || b.h < 1) return
+  const ids = (g.nodeIds || []).filter((id) => !!props.ws.nodeById(id))
+  if (ids.length < 1) return
+  const minW = Math.max(200, ids.reduce((n, id) => n + Math.min(120, props.ws.nodeById(id).w || 120), 0) + 36)
+  const minH = Math.max(160, ids.reduce((n, id) => n + Math.min(64, props.ws.nodeById(id).h || 64), 0) + 52)
+  props.ws.pushUndo()
+  drag.mode = 'group-resize'
+  drag.moved = false
+  drag.groupResize = {
+    group: g, corner, minW, minH,
+    rect: { x: b.x, y: b.y, w: b.w, h: b.h },
+    members: ids.map((id) => { const n = props.ws.nodeById(id); return { id, x: n.x, y: n.y, w: n.w, h: n.h, stackId: n.stackId, stackIdx: n.stackIdx } })
+  }
+  props.ui.activeGroup = g.id
+  props.ui.selection = ids
+  emit('selection-change', ids)
+}
 // 拖动组：选中全部成员一起移动，并把组框本身同步位移
 function startGroupMove(p, g) {
   const ids = (g.nodeIds || []).filter((id) => !!props.ws.nodeById(id))
@@ -1366,6 +1432,17 @@ function startGroupMove(p, g) {
 function settleMoveDrop(p) {
   const ids = drag.startNodes.map((s) => s.id)
   if (!ids.length) return
+  // 0) 从「文件夹收纳」里拖出来 → 立刻恢复为独立卡片（不再保持 folders 外观）
+  ids.forEach((id) => {
+    const n = props.ws.nodeById(id)
+    if (!n) return
+    const s = drag.startNodes.find((x) => x.id === id)
+    const moved = s ? Math.hypot(n.x - s.x, n.y - s.y) : 0
+    if (moved > 24) {
+      if (n.folderCollapsed) delete n.folderCollapsed
+      if (n.folderRoot) delete n.folderRoot
+    }
+  })
   // 1) 投到空间卡上 → 整批移入该空间
   const spNode = spaceNodeForDrop(p, ids)
   if (spNode) {
@@ -1482,11 +1559,25 @@ function startResize(node, corner, sp) {
 }
 
 function handleAt(p) {
+  const c = props.ws.space.camera
+  const tol = 10 / c.s
+  // 选中组时 → 组框四角出 resize 手柄（和卡片完全统一）
+  if (props.ui.activeGroup && props.ws.groups[props.ui.activeGroup]) {
+    const b = props.ws.groupRect(props.ui.activeGroup)
+    if (b) {
+      const corners = [
+        { type: 'resize', corner: 'nw', group: props.ui.activeGroup, x: b.x, y: b.y },
+        { type: 'resize', corner: 'ne', group: props.ui.activeGroup, x: b.x + b.w, y: b.y },
+        { type: 'resize', corner: 'sw', group: props.ui.activeGroup, x: b.x, y: b.y + b.h },
+        { type: 'resize', corner: 'se', group: props.ui.activeGroup, x: b.x + b.w, y: b.y + b.h }
+      ]
+      for (const h of corners) if (Math.hypot(p.x - h.x, p.y - h.y) <= tol) return h
+    }
+    return null
+  }
   if (props.ui.selection.length !== 1) return null
   const n = props.ws.nodeById(props.ui.selection[0])
   if (!n) return null
-  const c = props.ws.space.camera
-  const tol = 10 / c.s
   const corners = [
     { type: 'resize', corner: 'nw', x: n.x, y: n.y },
     { type: 'resize', corner: 'ne', x: n.x + n.w, y: n.y },
@@ -1499,7 +1590,6 @@ function handleAt(p) {
     { type: 'connect', side: 'left', x: n.x, y: n.y + n.h / 2 },
     { type: 'connect', side: 'right', x: n.x + n.w, y: n.y + n.h / 2 }
   ]
-  // 连线点优先（半径更大，避免和角点抢）
   for (const h of sides) if (Math.hypot(p.x - h.x, p.y - h.y) <= tol) return h
   for (const h of corners) if (Math.hypot(p.x - h.x, p.y - h.y) <= tol) return h
   return null
@@ -1643,6 +1733,8 @@ function distToSeg(p, ax, ay, bx, by) {
 
 // ---------- 双击 / 右键 ----------
 function onDoubleClick(e) {
+  // 连线模式下双击只用于选卡连线，不打开图片/视频灯箱
+  if (props.ui.linkMode) return
   // 刚结束一笔绘画时的双击视为误触，不新建节点
   if (Date.now() - lastDrawAt < 350) return
   const sp = screenPoint(e)
@@ -1665,6 +1757,36 @@ function onDoubleClick(e) {
     newMenu.sy = Math.max(64, Math.min(stage.h - 340, sp.y + 8))
   }
 }
+// v3.1.3：单个页的「一条记录」——先建业务实体，再落一张绑定卡；失败时不落卡
+function createSingleRecord(entity) {
+  const fail = (r) => { emit('toast', (r && r.error) || '新建记录失败'); return null }
+  if (entity === 'task') {
+    const r = store.addTask({ title: '新任务', status: 'planning' })
+    if (!r || !r.ok) return fail(r)
+    return { type: 'task', id: r.task.id, title: r.task.title, toast: '已新建任务卡：点击卡片可预览，任务页可编辑' }
+  }
+  if (entity === 'todo') {
+    const r = store.addTask({ title: '新待办', taskKind: 'todo', status: 'active', dueDate: todayStr() })
+    if (!r || !r.ok) return fail(r)
+    return { type: 'task', id: r.task.id, title: r.task.title, toast: '已新建待办卡：点击卡片可预览' }
+  }
+  if (entity === 'item') {
+    const r = store.addItem({ name: '新物品' })
+    if (!r || !r.ok) return fail(r)
+    return { type: 'item', id: r.item.id, title: r.item.name, toast: '已新建物品卡：点击卡片可预览' }
+  }
+  if (entity === 'collection') {
+    const r = store.addCollection({ title: '新收藏' })
+    if (!r || !r.ok) return fail(r)
+    return { type: 'collection', id: r.collection.id, title: r.collection.title, toast: '已新建收藏卡：点击卡片可预览' }
+  }
+  if (entity === 'ledger') {
+    const r = store.addLedgerRecord({ amount: 1, type: 'expense', category: '其他', note: '新记账', date: todayStr() })
+    if (!r || !r.ok) return fail(r)
+    return { type: 'ledger', id: r.record.id, title: '新记账', toast: '已新建记账卡（默认 1 元，可到账本页改金额）' }
+  }
+  return null
+}
 function createCardFromMenu(key) {
   // 「笔记」先下钻：菜单不关，切到 文档卡 / 便利贴 两个选项
   if (key === '__notes') { MENU_SUB.value = 'notes'; return }
@@ -1672,7 +1794,12 @@ function createCardFromMenu(key) {
   const wy = newMenu.wy
   newMenu.open = false
   MENU_SUB.value = null
-  const def = [...FOLDER_TYPES.value, ...SINGLE_TYPES.value, ...NOTE_SUB_TYPES].find((c) => c.key === key)
+  // 只在「当前显示的页」里解析类型：文件夹页与单个页存在同名 key（task/todo/…），
+  // 合并查找会让单个页永远命中文件夹页的面板项，导致「单个」也生成面板。
+  const pool = MENU_SUB.value === 'notes'
+    ? NOTE_SUB_TYPES
+    : (MENU_PAGE.value === 'folder' ? FOLDER_TYPES.value : SINGLE_TYPES.value)
+  const def = pool.find((c) => c.key === key)
   if (!def) return
   // 空间：新建子空间并落一张空间卡
   if (def.type === 'space') {
@@ -1688,7 +1815,8 @@ function createCardFromMenu(key) {
     const res = applySpaceTemplate(props.ws, tplKey, { x: wx, y: wy })
     if (!res) return
     invalidate()
-    emit('toast', '已按「' + res.space.name + '」模板创建空间')
+    // v3.1.2：模板空间进入专用整页视图，不再铺卡片
+    emit('toast', '已按「' + res.space.name + '」模板创建整页视图')
     return
   }
   // 组：画布上放一个空的虚线分类容器
@@ -1699,6 +1827,31 @@ function createCardFromMenu(key) {
     emit('selection-change', [])
     invalidate()
     emit('toast', '已新建组：把卡片拖进虚线框即可收纳，拖框可整组移动')
+    return
+  }
+  // v3.1.3：单个页直接落一张「单条记录卡」，不再生成集合面板
+  if (def.type === 'single') {
+    const made = createSingleRecord(def.entity)
+    if (!made) return
+    props.ws.pushUndo()
+    const node = props.ws.addNode({
+      spaceId: props.ws.currentId,
+      kind: 'card',
+      cardKind: 'entity',
+      title: made.title,
+      x: wx, y: wy,
+      w: def.w || 268,
+      h: def.h || 168,
+      color: def.color || '#DCD6C8',
+      cardData: {}
+    })
+    if (!node) return
+    setNodeEntity(props.ws, node.id, { type: made.type, id: made.id })
+    props.ws.rebuildIndex()
+    props.ws.touch('card:new')
+    selectOnly(node.id)
+    invalidate()
+    emit('toast', made.toast)
     return
   }
   props.ws.pushUndo()
@@ -1775,8 +1928,9 @@ function onContextMenu(e) {
         items.push({ label: '解散组', icon: 'trash', action: () => { props.ws.ungroup(gid); if (props.ui.activeGroup === gid) props.ui.activeGroup = null; invalidate() } })
       }
       const hasEdges = (props.ws.edges || []).some((x) => x.fromId === n.id || x.toId === n.id)
-      if (hasEdges) {
-        const anyCollapsed = props.ws.nodes.some((x) => x.folderCollapsed)
+      // 只要画布上还有「收纳中」的卡片，任何卡片都能一键展开，避免根卡被删后无法恢复
+      const anyCollapsed = props.ws.nodes.some((x) => x.folderCollapsed)
+      if (hasEdges || anyCollapsed) {
         items.push({
           label: anyCollapsed ? '展开连接卡片' : '收起连接卡片（文件夹）',
           icon: 'layers',
@@ -2096,7 +2250,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
         :class="['kind-' + (n.panelKind || n.cardKind || n.kind), { selected: selectedIds.has(n.id), hovered: ui.hoverId === n.id, stacked: (n.stackIdx || 0) > 0, 'sp-folder-collapsed': n.folderCollapsed, pressing: pressingId === n.id, 'link-source': linkSourceId === n.id, 'stack-target': stackTargetId === n.id }]"
         :title="n.panelKind === 'map' ? '拖动整张地图卡；点右上角锁按钮后由地图接管拖动' : ''"
         :style="cardStyle(n)" @pointerdown="onCardPointerDown($event, n)" @dblclick.stop.prevent="onCardDblClick($event, n)">
-        <CanvasPanelNode v-if="n.kind === 'panel'" :kind="n.panelKind" :filter-tag="n.filterTag || ''" :cover-mode="n.coverMode || 'list'" />
+        <CanvasPanelNode v-if="n.kind === 'panel'" :kind="n.panelKind" :filter-tag="n.filterTag || ''" :cover-mode="n.coverMode || 'list'" :title="n.title || ''" />
         <CanvasCardBody v-else-if="n.kind === 'card'" :node="n" :rev="cardRev[n.id] || 0" @patch="patchCard(n, $event)" />
         <template v-else>
           <div class="sp-note-text">{{ n.text }}</div>
@@ -2136,41 +2290,9 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
       <div class="eg-tip">空白处双击也能新建 · 按住空格拖动可平移画布</div>
     </div>
 
-    <!-- 卡片设置：居中二级弹窗 -->
-    <Teleport to="body">
-      <div v-if="cardSettings.open" class="eo-modal-scrim" @pointerdown.self="closeCardSettings" @wheel.stop>
-        <div class="sp-card-settings" role="dialog" aria-label="卡片设置" @pointerdown.stop>
-          <div class="sp-cs-head">
-            <span>卡片设置</span>
-            <button class="sp-cs-close" title="关闭" @click="closeCardSettings">×</button>
-          </div>
-          <label class="sp-cs-field">标题
-            <input v-model="cardSettings.title" type="text" maxlength="40" />
-          </label>
-          <label v-if="cardSettings.cardKind === 'doc'" class="sp-cs-field">正文
-            <textarea v-model="cardSettings.body" class="sp-cs-body" rows="8"
-              placeholder="粘贴或输入整篇长文，卡片内可滚动阅读"></textarea>
-          </label>
-          <div class="sp-cs-row">
-            <label class="sp-cs-field sp-cs-num">宽
-              <input v-model.number="cardSettings.w" type="number" min="120" max="2400" step="10" />
-            </label>
-            <label class="sp-cs-field sp-cs-num">高
-              <input v-model.number="cardSettings.h" type="number" min="64" max="2000" step="10" />
-            </label>
-          </div>
-          <div class="sp-cs-label">配色</div>
-          <div class="sp-cs-swatches">
-            <button v-for="c in CARD_SWATCHES" :key="c" class="sp-cs-swatch" :class="{ on: cardSettings.color === c }"
-              :style="{ background: c }" :title="c" @click="cardSettings.color = c"></button>
-          </div>
-          <div class="sp-cs-actions">
-            <button class="sp-cs-cancel" @click="closeCardSettings">取消</button>
-            <button class="sp-cs-apply" @click="applyCardSettings">应用</button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <!-- 卡片详情：双击卡片在画布内居中放大（可交互 / 可编辑） -->
+    <CardDetailOverlay :open="detail.open" :node="detailNode" :rev="detailNode ? (cardRev[detailNode.id] || 0) : 0"
+      @close="closeDetail" @edit="onDetailEdit" @patch="onDetailPatch" />
 
     <!-- 组改名 -->
     <div v-if="groupEdit.open" class="sp-group-edit" :style="{ left: groupEdit.x + 'px', top: groupEdit.y + 'px' }"
