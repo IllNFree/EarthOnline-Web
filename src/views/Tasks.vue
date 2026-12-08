@@ -16,7 +16,13 @@ import EmptyState from '../components/EmptyState.vue'
 const store = useAppStore()
 const dialog = useDialogStore()
 const route = useRoute()
-const tab = ref(route.query.tab === 'todo' ? 'todo' : 'daily')
+// 组合页（HubView）内嵌：由外层 Segmented 控制 daily/todo，隐藏页内切换
+const props = defineProps({
+  forceTab: { type: String, default: '' },
+  hideSeg: { type: Boolean, default: false }
+})
+const tab = ref(props.forceTab || (route.query.tab === 'todo' ? 'todo' : 'daily'))
+watch(() => props.forceTab, (v) => { if (v === 'daily' || v === 'todo') tab.value = v })
 watch(() => route.query.tab, (v) => { if (v) tab.value = v === 'todo' ? 'todo' : 'daily' })
 // 主页速览「新任务」直达：自动弹开新建任务框
 onMounted(() => {
@@ -156,7 +162,7 @@ function batchExport() {
         <button class="add-btn" @click="openEditor(null, null)"><Icon name="plus" :size="16" /> 新建</button>
       </template>
       <template #filters>
-        <div class="seg">
+        <div v-if="!hideSeg" class="seg">
           <button :class="{ 'is-on': tab === 'daily' }" @click="tab = 'daily'">日常</button>
           <button :class="{ 'is-on': tab === 'todo' }" @click="tab = 'todo'">Todo</button>
         </div>

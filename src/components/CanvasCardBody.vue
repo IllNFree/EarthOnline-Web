@@ -1103,7 +1103,8 @@ function openFav() { favOpen.value = true; listOpen.value = false }
 .cb-entity__ico {
   width: 30px; height: 30px; border-radius: 9px; flex: none;
   display: flex; align-items: center; justify-content: center;
-  background: rgba(0, 0, 0, .055); color: var(--ink, #2C2C2C);
+  background: var(--accent, #E2A94F); color: var(--accent-ink, #fff);
+  box-shadow: 0 2px 8px -5px color-mix(in srgb, var(--accent, #E2A94F) 85%, transparent);
 }
 .cb-entity__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .cb-entity__t { font-size: 13.5px; font-weight: 700; line-height: 1.35; color: var(--ink, #2C2C2C); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

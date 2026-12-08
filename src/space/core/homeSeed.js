@@ -158,31 +158,40 @@ export function layoutDashboard(ws, { force = false } = {}) {
   return moved
 }
 
-// 示例脑图迁入独立空间（仅当它仍在根页上时迁移一次）
-function migrateMindDemo(ws) {
-  if (ws.spaces[DEMO_SPACE_ID]) return false
-  const mindRoot = ws.nodeById('n_mind')
-  if (!mindRoot || mindRoot.spaceId !== 'root') return false
-  const ids = new Set()
-  const walk = (id) => {
-    if (ids.has(id)) return
-    const n = ws.nodeById(id)
-    if (!n || n.spaceId !== 'root') return
-    ids.add(id)
-    ;(n.childrenIds || []).forEach(walk)
+// 旧版示例脑图（v2.1 可视化重构）已下线：不再创建独立空间。
+// 若存档里残留 sp_mind_demo 空间或演示节点（n_mind / n_b*），直接清理，幂等，杜绝复发。
+const DEMO_NODE_IDS = ['n_mind', 'n_b1', 'n_b2', 'n_b3', 'n_b4', 'n_b5']
+function purgeMindDemo(ws) {
+  let changed = false
+  if (ws.spaces[DEMO_SPACE_ID]) {
+    const sid = DEMO_SPACE_ID
+    const cardIds = new Set()
+    ws.nodes.forEach((n) => {
+      if (n.spaceId === sid) cardIds.add(n.id)
+      if (n.kind === 'space' && n.targetSpaceId === sid) cardIds.add(n.id)
+    })
+    ws.nodes = ws.nodes.filter((n) => !cardIds.has(n.id) && n.spaceId !== sid)
+    ws.edges = ws.edges.filter((e) => !cardIds.has(e.fromId) && !cardIds.has(e.toId) && e.spaceId !== sid)
+    ws.drawings = ws.drawings.filter((d) => d.spaceId !== sid)
+    Object.keys(ws.groups || {}).forEach((gid) => { if (ws.groups[gid] && ws.groups[gid].spaceId === sid) delete ws.groups[gid] })
+    delete ws.spaces[sid]
+    Object.values(ws.spaces).forEach((sp) => { sp.childIds = (sp.childIds || []).filter((id) => id !== sid) })
+    changed = true
   }
-  walk('n_mind')
-  if (!ids.size) return false
-  const name = String(mindRoot.title || '').trim() || '脑图示例'
-  ws.spaces[DEMO_SPACE_ID] = createSpace(DEMO_SPACE_ID, name, { x: 340, y: 60, s: 0.85 })
-  ws.spaces.root.childIds.push(DEMO_SPACE_ID)
-  ws.addNode({
-    spaceId: 'root', kind: 'space', title: name,
-    x: 420, y: -300, w: 220, h: 118,
-    targetSpaceId: DEMO_SPACE_ID, color: '#A8BBCB', z: 8, silent: true
-  })
-  ws.moveNodesToSpace(Array.from(ids), DEMO_SPACE_ID, { recenter: false })
-  return true
+  const nodeById = new Map(ws.nodes.map((n) => [n.id, n]))
+  const kill = new Set()
+  const walk = (id) => {
+    if (!id || kill.has(id) || !nodeById.has(id)) return
+    kill.add(id)
+    ;(nodeById.get(id).childrenIds || []).forEach(walk)
+  }
+  DEMO_NODE_IDS.forEach((id) => { if (nodeById.has(id)) walk(id) })
+  if (kill.size) {
+    ws.nodes = ws.nodes.filter((n) => !kill.has(n.id))
+    ws.edges = ws.edges.filter((e) => !kill.has(e.fromId) && !kill.has(e.toId))
+    changed = true
+  }
+  return changed
 }
 
 // ===== v3.0.0 首页卡片整理（幂等：root.homeV3 标记后不再执行） =====
@@ -258,7 +267,7 @@ export function ensureHomeSpace(ws) {
   if (!hasCards) { seedHomeCards(ws); changed = true }
   if (tidyHomeV3(ws)) changed = true
   if (fixWelcomeCard(ws)) changed = true
-  if (migrateMindDemo(ws)) changed = true
+  if (purgeMindDemo(ws)) changed = true
   if (tidyLegacyStroke(ws)) changed = true
   if (layoutDashboard(ws)) changed = true
   if (changed) {

@@ -7,6 +7,9 @@ const routes = [
   { path: '/tasks', name: 'tasks', component: () => import('../views/Tasks.vue'), meta: { title: '任务' } },
   { path: '/backpack', name: 'backpack', component: () => import('../views/Backpack.vue'), meta: { title: '背包' } },
   { path: '/notes', name: 'notes', component: () => import('../views/Notes.vue'), meta: { title: '笔记' } },
+  // 竖屏组合页：底部一个图标，顶部切换子页面
+  { path: '/work', name: 'work', component: () => import('../views/HubView.vue'), meta: { title: '任务 · 笔记', hub: 'work' } },
+  { path: '/life', name: 'life', component: () => import('../views/HubView.vue'), meta: { title: '生活', hub: 'life' } },
   { path: '/album', name: 'album', component: () => import('../views/Album.vue'), meta: { title: '相册' } },
   // 音乐播放页：入口只从画布音乐卡进入
   { path: '/music', name: 'music', component: () => import('../views/Music.vue'), meta: { title: '音乐' } },

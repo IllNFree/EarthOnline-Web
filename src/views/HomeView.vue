@@ -39,10 +39,13 @@ onActivated(() => store.setQuickAdd(addStickyAtViewport))
   position: fixed;
   top: env(safe-area-inset-top, 0px);
   left: 0; right: 0;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + var(--eo-bottomnav-h, 86px));
+  /* 画布页不再渲染全局 dock，画布直接铺到安全区底部 */
+  bottom: env(safe-area-inset-bottom, 0px);
   background: #FAF9F6;
   overflow: hidden;
 }
+/* 有自定义壁纸：画布外壳透明，让固定壁纸与遮罩透出 */
+:global([data-has-wallpaper='1'] .home-shell) { background: transparent; }
 @media (min-width: 900px) {
   .home-shell { left: var(--eo-sidebar-w); bottom: 0; }
 }

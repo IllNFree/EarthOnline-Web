@@ -235,6 +235,8 @@ export function defaultState() {
     // v2.1.1 画布精简：分区框（Zoning）体系已彻底移除，堆叠组改为节点级元数据（stackId / stackIdx）
     stackMode: 'waterfall',
     cardRadius: 18,
+    // 卡片质感：glaze 彩色釉面（默认）/ frost 磨砂高光（真实背景模糊）
+    cardTexture: 'glaze',
     // v2.2.0 多级空间（Space）架构：空间枢纽 + 嵌套空间 + 独立视口记忆
     spaces: [],
     // v2.2.0 扁平模式：一键关闭阴影 / 毛玻璃 / 3D 悬浮，换取极致流畅
@@ -1131,6 +1133,7 @@ export function sanitizeState(raw) {
     // v2.1.1 画布精简：分区画框体系移除（历史数据在下方迁移为自由卡片 / 堆叠组）
     stackMode: ['waterfall', 'compact', 'bytype'].includes(raw.stackMode) ? raw.stackMode : 'waterfall',
     cardRadius: Math.min(28, Math.max(10, Number(raw.cardRadius) || 18)),
+    cardTexture: raw.cardTexture === 'frost' ? 'frost' : 'glaze',
     canvasDblClickCreate: raw.canvasDblClickCreate === false ? false : true,
     canvasStackV1: raw.canvasStackV1 === true,
     canvasStackV2: raw.canvasStackV2 === true,

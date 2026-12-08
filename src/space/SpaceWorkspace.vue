@@ -3,6 +3,7 @@
 // 空间 (Space) → 画布 (Canvas) → 节点 / 绘画元素
 // 这一层只做编排：数据引擎、画布舞台、面板与空间导航；不直接绘制任何像素。
 import { reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, ref, watch, watchEffect, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import SpaceCanvas from './components/SpaceCanvas.vue'
 import BookshelfFull from '../components/template/BookshelfFull.vue'
@@ -13,6 +14,8 @@ import SpaceInspector from './components/SpaceInspector.vue'
 import SpaceMinimap from './components/SpaceMinimap.vue'
 import SpaceOpenFX from './components/SpaceOpenFX.vue'
 import SpaceAiPanel from './components/SpaceAiPanel.vue'
+import SpaceTabsPanel from './components/SpaceTabsPanel.vue'
+import { activeSpaceId, activateTab, closeTab, initTabs, noteSpace, openTab, pruneTabs, tabState, TAB_LIMIT } from './tabsStore.js'
 import ws, { hadSaved } from './spaceInstance.js'
 import { ensureHomeSpace, layoutDashboard } from './core/homeSeed.js'
 import { computeLayout, descendantsOf, edgeTypeForLayout, packCardsGrouped, CARD_LIKE_KINDS } from './core/layouts.js'
@@ -35,6 +38,10 @@ function setInspector(v) {
 // 默认视图：首次进入 / 旧存档升级时补齐「主页」卡片空间，并把示例脑图迁到独立空间
 const homeReady = ensureHomeSpace(ws)
 if (homeReady.changed) ws.saveNow()
+// 标签页：先按当前空间恢复上次打开的标签，再切到上次激活的标签空间
+initTabs(new Set(Object.keys(ws.spaces)), ws.currentId)
+const restoredTabSpace = activeSpaceId()
+if (restoredTabSpace && ws.spaces[restoredTabSpace] && restoredTabSpace !== ws.currentId) ws.setSpace(restoredTabSpace)
 
 const ui = reactive({
   tool: 'select',
@@ -189,6 +196,8 @@ onMounted(() => {
   window.__eoSpace = { ws, ui, enterSpace, applyLayout, openNewSpace, importFolder, fitView: () => canvasRef.value && canvasRef.value.fitView() }
   // 彩蛋判定放在画布初始化之后：不阻塞首帧，也不影响正常使用
   maybeVoidEgg()
+  // 竖屏首次直接进入画布（上次保存的是画布视图）：稍后展示手势提示
+  setTimeout(() => maybeShowGestureHint(), 700)
 })
 
 // 清空全部数据（设置页）后：画布实例被 KeepAlive 缓存，不会卸载，必须就地重建为首次安装版式
@@ -199,6 +208,7 @@ function onDataReset() {
   ws.seedDemo()
   ensureHomeSpace(ws)
   ws.saveNow()
+  pruneTabSpaces()
   ui.selection = []
   ui.spaceDrawer = false
   ui.helpOpen = false
@@ -233,7 +243,11 @@ let raf = 0
 let ro2 = null
 let unsubWs = null
 // 切到别的页面时立刻收起彩蛋并清定时器（Teleport 叠层否则会盖在其他页面上）
-onDeactivated(() => { clearVoidEggTimers(); voidEggOpen.value = false })
+onDeactivated(() => {
+  clearVoidEggTimers(); voidEggOpen.value = false; tabsOpen.value = false
+  pagesOpen.value = false
+  gestureHint.value = false; clearTimeout(gestureHintTimer); clearImmersive()
+})
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('beforeunload', saveNow)
@@ -241,8 +255,10 @@ onUnmounted(() => {
   cancelAnimationFrame(raf)
   clearTimeout(fxTimer)
   clearTimeout(toastTimer)
+  clearTimeout(gestureHintTimer)
   clearVoidEggTimers()
   voidEggOpen.value = false
+  clearImmersive()
   unsubWs && unsubWs()
   ro2 && ro2.disconnect()
   saveNow()
@@ -275,9 +291,258 @@ const dedicatedMode = computed(() => {
   return (m === 'bookshelf' || m === 'media' || m === 'travel') ? m : 'canvas'
 })
 
+// ---------- 竖屏：默认「空间列表」视图，可一键切回无限画布 ----------
+const narrowMq = window.matchMedia('(max-width: 899px)')
+const isNarrow = ref(narrowMq.matches)
+function onNarrowChange(e) { isNarrow.value = e.matches }
+onMounted(() => narrowMq.addEventListener('change', onNarrowChange))
+onUnmounted(() => narrowMq.removeEventListener('change', onNarrowChange))
+const BROWSE_KEY = 'eo_space_browse'
+const browseMode = ref((() => {
+  try { return localStorage.getItem(BROWSE_KEY) === 'canvas' ? 'canvas' : 'tree' } catch (e) { return 'tree' }
+})())
+const mobileTools = ref(false)
+function setBrowse(mode, opts = {}) {
+  const prev = browseMode.value
+  browseMode.value = mode
+  mobileTools.value = false
+  try { localStorage.setItem(BROWSE_KEY, mode) } catch (e) {}
+  ui.tick++
+  // 竖屏从列表切到画布：自动适配整屏，避免沿用桌面视口导致卡片被裁切
+  if (mode === 'canvas' && prev !== 'canvas') {
+    if (isNarrow.value && opts.fit !== false) {
+      nextTick(() => nextTick(() => { if (canvasRef.value) canvasRef.value.fitView() }))
+    }
+    nextTick(() => maybeShowGestureHint())
+  }
+}
+// 仅在竖屏窄屏 + 普通画布空间下启用列表视图（模板整页空间保持原样）
+const treeMode = computed(() => {
+  ui.tick
+  return isNarrow.value && dedicatedMode.value === 'canvas' && browseMode.value === 'tree'
+})
+const KIND_GROUP = {
+  space: '子空间', note: '笔记', card: '卡片', panel: '卡片',
+  image: '媒体', video: '媒体', audio: '媒体'
+}
+const TREE_GROUP_ORDER = ['子空间', '笔记', '卡片', '媒体', '其它']
+const treeGroups = computed(() => {
+  ui.tick
+  const list = ws.nodes.filter((n) => n.spaceId === ws.currentId)
+  const map = new Map(TREE_GROUP_ORDER.map((k) => [k, []]))
+  list.forEach((n) => {
+    const g = KIND_GROUP[n.kind] || '其它'
+    if (map.has(g)) map.get(g).push(n)
+  })
+  return TREE_GROUP_ORDER
+    .map((label) => ({ label, items: map.get(label) }))
+    .filter((g) => g.items.length)
+})
+const treeTotal = computed(() => treeGroups.value.reduce((s, g) => s + g.items.length, 0))
+function rowIcon(n) {
+  if (n.kind === 'space') return 'folder'
+  if (n.kind === 'image') return 'image'
+  if (n.kind === 'video') return 'video'
+  if (n.kind === 'audio') return 'music'
+  if (n.kind === 'panel') return 'columns'
+  if (n.kind === 'card') return 'frame'
+  if (n.kind === 'note') return 'note'
+  return 'file'
+}
+function nodeMeta(n) {
+  if (n.kind === 'space') {
+    const sp = ws.spaces[n.targetSpaceId]
+    if (!sp) return '空空间'
+    return (sp.childIds || []).length + ' 个子空间 · ' + ws.nodes.filter((x) => x.spaceId === sp.id).length + ' 张卡片'
+  }
+  const body = (n.cardData && (n.cardData.body || n.cardData.text)) || n.body || n.subtitle || ''
+  return String(body).replace(/[#>*`\n\r]+/g, ' ').trim().slice(0, 64)
+}
+// 点击列表项：子空间直接进入；其它卡片切到画布并居中选中
+function openTreeItem(n) {
+  if (n.kind === 'space' && n.targetSpaceId) { enterSpace(n.targetSpaceId); return }
+  setBrowse('canvas', { fit: false })
+  nextTick(() => nextTick(() => {
+    ui.selection = [n.id]
+    ui.activeGroup = n.groupId || null
+    ui.tick++
+    if (canvasRef.value) canvasRef.value.focusOnNode(n.id)
+  }))
+}
+// 列表视图返回上级空间
+function treeGoUp() {
+  const p = ws.pathOf(ws.currentId)
+  if (p.length > 1) enterSpace(p[p.length - 2].id)
+}
+// 竖屏顶栏导航按钮：通知 App 打开全局左抽屉
+function openAppNav() { window.dispatchEvent(new CustomEvent('eo-open-nav')) }
+
+// ---------- 竖屏画布底栏 / 沉浸模式 / 新手手势提示 ----------
+// 底栏右侧箭头：上滑或点击展开常用页面
+const router = useRouter()
+const pagesOpen = ref(false)
+const commonPages = [
+  { name: 'home', label: '画布', icon: 'layout', to: '/' },
+  { name: 'work', label: '任务·笔记', icon: 'tasks', to: '/work' },
+  { name: 'life', label: '生活', icon: 'backpack', to: '/life' },
+  { name: 'ledger', label: '记账', icon: 'wallet', to: '/ledger' }
+]
+let navPress = null
+let navSwiped = false
+function onNavPointerDown(e) { navPress = { x: e.clientX, y: e.clientY } }
+function onNavPointerUp(e) {
+  if (!navPress) return
+  const dy = navPress.y - e.clientY
+  const dx = Math.abs(e.clientX - navPress.x)
+  navPress = null
+  if (dy > 16 && dx < 40) {
+    navSwiped = true
+    pagesOpen.value = true
+    setTimeout(() => { navSwiped = false }, 500)
+  }
+}
+function togglePages() {
+  if (navSwiped) { navSwiped = false; return }
+  pagesOpen.value = !pagesOpen.value
+}
+function goPage(p) {
+  pagesOpen.value = false
+  if (router.currentRoute.value.path !== p.to) router.push(p.to)
+}
+// 底栏「+」：复用 HomeView 注册的快捷新建（在视口中心落一张便利贴）
+function quickAddCanvas() {
+  if (typeof appStore.runQuickAdd === 'function') appStore.runQuickAdd()
+  else newNote()
+}
+const IMMERSIVE_KEY = 'eo_space_immersive'
+const immersive = ref(false)
+try { immersive.value = localStorage.getItem(IMMERSIVE_KEY) === '1' } catch (e) { /* 隐私模式忽略 */ }
+const gesturing = ref(false)
+let gestureHideTimer = null
+function toggleImmersive() {
+  immersive.value = !immersive.value
+  moreOpen.value = false
+  try { localStorage.setItem(IMMERSIVE_KEY, immersive.value ? '1' : '0') } catch (e) { /* ignore */ }
+  if (!immersive.value) clearImmersive()
+}
+// 竖屏「⋯」里的撤销 / 前进（桌面仍用顶栏按钮）
+function undoFromMenu() {
+  if (!ws.canUndo()) return
+  ws.undo(); ui.selection = []; ui.tick++; moreOpen.value = false
+  canvasRef.value && canvasRef.value.invalidate()
+}
+function redoFromMenu() {
+  if (!ws.canRedo()) return
+  ws.redo(); ui.selection = []; ui.tick++; moreOpen.value = false
+  canvasRef.value && canvasRef.value.invalidate()
+}
+// 平移 / 绘制开始：顶栏、工具条、dock 淡出；松手 0.8s 后恢复
+function onCanvasGesture(active) {
+  if (!immersive.value) return
+  clearTimeout(gestureHideTimer)
+  if (active) {
+    gesturing.value = true
+    document.documentElement.classList.add('eo-immersive')
+  } else {
+    gestureHideTimer = setTimeout(() => {
+      gesturing.value = false
+      document.documentElement.classList.remove('eo-immersive')
+    }, 800)
+  }
+}
+function clearImmersive() {
+  clearTimeout(gestureHideTimer)
+  gesturing.value = false
+  document.documentElement.classList.remove('eo-immersive')
+}
+// 新手手势提示：首次进入画布出现一次
+const GESTURE_HINT_KEY = 'eo_space_gesture_hint'
+const gestureHint = ref(false)
+let gestureHintTimer = null
+function maybeShowGestureHint() {
+  if (!isNarrow.value || treeMode.value || dedicatedMode.value !== 'canvas') return
+  let seen = false
+  try { seen = !!localStorage.getItem(GESTURE_HINT_KEY) } catch (e) { /* ignore */ }
+  if (seen) return
+  try { localStorage.setItem(GESTURE_HINT_KEY, '1') } catch (e) { /* ignore */ }
+  gestureHint.value = true
+  clearTimeout(gestureHintTimer)
+  gestureHintTimer = setTimeout(() => { gestureHint.value = false }, 8000)
+}
+function closeGestureHint() {
+  gestureHint.value = false
+  clearTimeout(gestureHintTimer)
+}
+
+// ---------- 竖屏标签页（一个标签 = 一个空间） ----------
+const tabsOpen = ref(false)
+const tabItems = computed(() => {
+  ui.tick
+  return tabState.tabs.map((t) => {
+    const sp = ws.spaces[t.spaceId]
+    return {
+      id: t.id,
+      spaceId: t.spaceId,
+      name: sp ? sp.name : '已删除空间',
+      children: sp ? (sp.childIds || []).length : 0,
+      nodes: sp ? ws.nodes.filter((n) => n.spaceId === sp.id).length : 0,
+      active: t.id === tabState.activeId
+    }
+  })
+})
+const tabSpaceOptions = computed(() => spaceTree.value.map((s) => ({ id: s.id, name: s.name, depth: s.depth })))
+function openTabsPanel() {
+  // 打开前剔除已删除空间的标签，避免面板里出现幽灵项
+  pruneTabSpaces()
+  if (!isNarrow.value) return
+  tabsOpen.value = true
+  ui.tick++
+}
+function pruneTabSpaces() {
+  const ids = Object.keys(ws.spaces)
+  pruneTabs(new Set(ids), ws.spaces.root ? 'root' : ids[0])
+}
+// 标签切换只换空间，不写历史、不播放大动画
+function switchSpaceQuick(id) {
+  if (!ws.spaces[id] || id === ws.currentId) return
+  ws.setSpace(id)
+  ui.selection = []
+  ui.tick++
+  nextTick(() => {
+    const c = canvasRef.value
+    if (c) { c.resetForSpace(); c.invalidate() }
+  })
+}
+function onTabSwitch(tabId) {
+  const spaceId = activateTab(tabId)
+  tabsOpen.value = false
+  if (spaceId) switchSpaceQuick(spaceId)
+}
+function onTabClose(tabId) {
+  const spaceId = closeTab(tabId, 'root')
+  ui.tick++
+  if (spaceId) switchSpaceQuick(spaceId)
+}
+function onTabAdd(spaceId) {
+  const r = openTab(spaceId)
+  if (!r.ok) { toast('最多同时打开 ' + TAB_LIMIT + ' 个标签'); return }
+  tabsOpen.value = false
+  switchSpaceQuick(spaceId)
+}
+// 空间抽屉：在该空间打开新标签
+function openInNewTab(id) {
+  const r = openTab(id)
+  if (!r.ok) { toast('最多同时打开 ' + TAB_LIMIT + ' 个标签'); return }
+  ui.spaceDrawer = false
+  if (id !== ws.currentId) switchSpaceQuick(id)
+  toast(r.existed ? '已切到该空间所在的标签' : '已在新标签打开')
+}
+
 function enterSpace(id, opts = {}) {
   if (!ws.spaces[id] || id === ws.currentId) return
   const targetSpace = ws.spaces[id]
+  // 标签页记账：该空间已开在别的标签则切过去，否则记在当前标签上
+  noteSpace(id)
   const target = { ...targetSpace.camera }
   // 每个空间首次进入时自动铺一次卡片（根页保留手工设计布局）
   autoLayoutSpace(id)
@@ -392,6 +657,8 @@ function removeSpace(id) {
   if (!window.confirm('删除空间「' + sp.name + '」及其全部子空间与内容？')) return
   const parentId = sp.parentId
   ws.deleteSpace(id)
+  // 被删空间（含子空间）的标签一并清掉
+  pruneTabSpaces()
   ui.tick++
   if (parentId) enterSpace(parentId)
   toast('空间已删除')
@@ -1009,15 +1276,43 @@ const shortHelp = [
 </script>
 
 <template>
-  <div ref="stageEl" class="space-app" :class="{ 'is-lite': ui.lite, 'insp-open': ui.inspector }"
+  <div ref="stageEl" class="space-app" :class="{ 'is-lite': ui.lite, 'insp-open': ui.inspector, 'is-gesturing': gesturing }"
     @dragenter.prevent="onDragEnter" @dragover.prevent @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
 
-    <!-- 画布舞台：普通空间；模板空间走专用整页视图（无卡片壳） -->
+    <!-- 画布舞台：普通空间；竖屏默认走「列表视图」，可一键切回画布 -->
     <div v-if="dedicatedMode === 'canvas'" class="canvas-region">
-      <SpaceCanvas ref="canvasRef" :ws="ws" :ui="ui" :lite="ui.lite"
+      <SpaceCanvas v-if="!treeMode" ref="canvasRef" :ws="ws" :ui="ui" :lite="ui.lite"
         @space-enter="enterSpace" @open-media="openMedia" @toast="toast" @space-new="openNewSpace()"
         @ai-summary="aiSummarize" @import-files="importFiles" @import-folder="importFolder"
-        @tidy-current="tidyCurrentSpace" @tidy-all="tidyAllSpaces" />
+        @tidy-current="tidyCurrentSpace" @tidy-all="tidyAllSpaces"
+        @open-ai="toggleAiPanel" @gesture="onCanvasGesture" />
+      <div v-else class="space-tree">
+        <div class="st-head">
+          <button v-if="ws.currentId !== 'root'" class="st-back" @click="treeGoUp">
+            <Icon name="chevron-left" :size="15" /><span>返回上级</span>
+          </button>
+          <div class="st-head__title">{{ ws.spaces[ws.currentId] ? ws.spaces[ws.currentId].name : '主页' }}</div>
+          <div class="st-head__sub">{{ treeTotal }} 张卡片</div>
+        </div>
+        <div v-if="!treeGroups.length" class="st-empty">
+          <Icon name="layers" :size="26" />
+          <p>这个空间还是空的</p>
+          <button class="btn" @click="setBrowse('canvas')">去画布新建</button>
+        </div>
+        <section v-for="g in treeGroups" :key="g.label" class="st-group">
+          <div class="st-group__head">
+            <span>{{ g.label }}</span><em>{{ g.items.length }}</em>
+          </div>
+          <button v-for="n in g.items" :key="n.id" class="st-row" @click="openTreeItem(n)">
+            <span class="st-row__ico"><Icon :name="rowIcon(n)" :size="17" /></span>
+            <span class="st-row__main">
+              <span class="st-row__title">{{ n.title || '未命名' }}</span>
+              <span class="st-row__meta" v-if="nodeMeta(n)">{{ nodeMeta(n) }}</span>
+            </span>
+            <Icon name="chevron-right" :size="14" class="st-row__go" />
+          </button>
+        </section>
+      </div>
     </div>
     <div v-else class="dedicated-region">
       <BookshelfFull v-if="dedicatedMode === 'bookshelf'" />
@@ -1031,6 +1326,10 @@ const shortHelp = [
 
     <!-- 顶栏 / 面包屑：所有空间（含模板整页）统一显示，用面包屑在顶部返回 -->
     <header class="topbar">
+      <!-- 竖屏：左上角导航入口（打开全局左抽屉） -->
+      <button v-if="isNarrow" class="top-btn nav-top" title="导航" aria-label="导航" @click="openAppNav">
+        <Icon name="waterfall" :size="18" />
+      </button>
       <div class="brand">
         <span class="brand-mark">EO</span>
         <div class="brand-text">
@@ -1049,12 +1348,21 @@ const shortHelp = [
         </template>
       </nav>
 
-      <!-- 工具条：原左侧竖栏，合并到顶栏中段 -->
-      <SpaceToolRail v-if="dedicatedMode === 'canvas'" :ui="ui" :current-id="ws.currentId" @tool="pickTool" @new-note="newNote" @open-layout="openLayoutPanel"
+      <!-- 工具条：原左侧竖栏，合并到顶栏中段（列表视图下无需绘制工具；窄屏收进「工具」浮层） -->
+      <SpaceToolRail v-if="dedicatedMode === 'canvas' && !treeMode && !isNarrow" :ui="ui" :current-id="ws.currentId" @tool="pickTool" @new-note="newNote" @open-layout="openLayoutPanel"
         @tidy="tidyCurrentSpace" @media="importFolder" @ai="toggleAiPanel" />
 
       <div class="top-actions">
-        <div class="action-group">
+        <!-- 竖屏画布：标签页入口 -->
+        <button v-if="isNarrow && dedicatedMode === 'canvas'" class="top-btn tab-btn" title="标签页" aria-label="标签页" @click="openTabsPanel">
+          <Icon name="layers" :size="16" />
+        </button>
+        <!-- 竖屏：列表 / 画布 视图切换 -->
+        <button v-if="isNarrow && dedicatedMode === 'canvas'" class="top-btn wide tree-toggle" :title="treeMode ? '切换到无限画布' : '切换到列表视图'" @click="setBrowse(treeMode ? 'canvas' : 'tree')">
+          <Icon :name="treeMode ? 'layout' : 'list'" :size="15" /><span>{{ treeMode ? '画布' : '列表' }}</span>
+        </button>
+        <!-- 桌面端：撤销重做 / 新建空间 / 空间管理 / 默认布局（竖屏全部收进「⋯」） -->
+        <div v-if="!isNarrow" class="action-group">
           <button class="top-btn" :title="ws.canUndo() ? '撤销：' + (ws.undoLabel || '操作') + ' (Ctrl+Z)' : '没有可撤销的操作'" :disabled="!ws.canUndo()" @click="ws.undo(); ui.selection=[]; ui.tick++; canvasRef && canvasRef.invalidate()">
             <Icon name="undo" :size="16" />
           </button>
@@ -1062,22 +1370,44 @@ const shortHelp = [
             <Icon name="redo" :size="16" />
           </button>
         </div>
-        <!-- v2.1.0：新建空间主入口（原入口只在空间抽屉里，不便发现） -->
-        <button class="top-btn wide primary" title="新建空间" @click="openNewSpace()">
+        <button v-if="!isNarrow" class="top-btn wide primary" title="新建空间" @click="openNewSpace()">
           <Icon name="plus" :size="15" /><span>新建空间</span>
         </button>
-        <button class="top-btn wide" title="空间管理" @click="ui.spaceDrawer = true; ui.tick++">
+        <button v-if="!isNarrow" class="top-btn wide" title="空间管理" @click="ui.spaceDrawer = true; ui.tick++">
           <Icon name="layers" :size="15" /><span>空间</span>
         </button>
-        <button class="top-btn wide" title="恢复主页默认布局" @click="restoreDefaultLayout">
+        <button v-if="!isNarrow" class="top-btn wide" title="恢复主页默认布局" @click="restoreDefaultLayout">
           <Icon name="home" :size="15" /><span>默认布局</span>
         </button>
-        <!-- v2.1.0：低频开关收进「更多」，顶栏每个图标只代表一件事 -->
+        <!-- 「⋯」：桌面收纳低频开关；竖屏承载撤销/空间/布局/沉浸等全部次要操作 -->
         <div class="more-anchor">
-          <button class="top-btn icon-only" :class="{ on: moreOpen }" title="更多：省电模式 / 属性面板 / 快捷键" @click="moreOpen = !moreOpen">
+          <button class="top-btn icon-only" :class="{ on: moreOpen }" title="更多" @click="moreOpen = !moreOpen">
             <Icon name="more" :size="16" />
           </button>
           <div v-if="moreOpen" class="more-pop">
+            <template v-if="isNarrow">
+              <button class="more-item" :disabled="!ws.canUndo()" @click="undoFromMenu">
+                <Icon name="undo" :size="15" /><span>撤销</span><em v-if="ws.undoLabel">{{ ws.undoLabel }}</em>
+              </button>
+              <button class="more-item" :disabled="!ws.canRedo()" @click="redoFromMenu">
+                <Icon name="redo" :size="15" /><span>前进</span><em v-if="ws.redoLabel">{{ ws.redoLabel }}</em>
+              </button>
+              <div class="more-divider"></div>
+              <button class="more-item" @click="openNewSpace(); moreOpen = false">
+                <Icon name="plus" :size="15" /><span>新建空间</span>
+              </button>
+              <button class="more-item" @click="ui.spaceDrawer = true; ui.tick++; moreOpen = false">
+                <Icon name="layers" :size="15" /><span>空间管理</span>
+              </button>
+              <button class="more-item" @click="restoreDefaultLayout(); moreOpen = false">
+                <Icon name="home" :size="15" /><span>默认布局</span>
+              </button>
+              <div class="more-divider"></div>
+              <button class="more-item" :class="{ on: immersive }" @click="toggleImmersive">
+                <Icon name="frame" :size="15" /><span>沉浸模式</span><em>{{ immersive ? '已开' : '已关' }}</em>
+              </button>
+              <div class="more-divider"></div>
+            </template>
             <button class="more-item" :class="{ on: ui.flat }" @click="ui.flat = !ui.flat; moreOpen = false">
               <Icon name="waterfall" :size="15" /><span>省电模式</span><em>{{ ui.flat ? '已开' : '已关' }}</em>
             </button>
@@ -1097,18 +1427,24 @@ const shortHelp = [
       </div>
     </header>
 
-    <!-- 属性面板：可收起为右侧窄条，开合状态会记住 -->
-    <SpaceInspector v-if="ui.inspector && dedicatedMode === 'canvas'" ref="inspectorRef" :ws="ws" :ui="ui" @edit="editNode" @layout="applyLayout"
+    <!-- 竖屏画布工具浮层（替代顶栏中的横向工具条，避免溢出） -->
+    <div v-if="isNarrow && !treeMode && mobileTools && dedicatedMode === 'canvas'" class="mobile-tools">
+      <SpaceToolRail :ui="ui" :current-id="ws.currentId" @tool="pickTool" @new-note="newNote" @open-layout="openLayoutPanel"
+        @tidy="tidyCurrentSpace" @media="importFolder" @ai="toggleAiPanel" />
+    </div>
+
+    <!-- 属性面板：可收起为右侧窄条，开合状态会记住（列表视图下隐藏） -->
+    <SpaceInspector v-if="ui.inspector && dedicatedMode === 'canvas' && !treeMode" ref="inspectorRef" :ws="ws" :ui="ui" @edit="editNode" @layout="applyLayout"
       @delete-selected="deleteSelected" @group="groupSelected" @duplicate="duplicateSelected"
       @fit="canvasRef && canvasRef.fitView()" @reset="canvasRef && canvasRef.resetView()"
       @import-folder="importFolder" @import-files="importFiles" @import-files-bg="onBackgroundFile"
       @new-space="openNewSpace()" @enter-space="enterSpace" @stress="stressTest" @toast="toast" />
-    <button v-if="!ui.inspector && dedicatedMode === 'canvas'" class="insp-rail" title="展开属性面板" @click="setInspector(true)">
+    <button v-if="!ui.inspector && dedicatedMode === 'canvas' && !treeMode" class="insp-rail" title="展开属性面板" @click="setInspector(true)">
       <Icon name="columns" :size="15" /><span>属性面板</span>
     </button>
 
-    <!-- 底部左：缩放（仅画布） -->
-    <div v-if="dedicatedMode === 'canvas'" class="zoom-pill">
+    <!-- 桌面：左下缩放条 -->
+    <div v-if="!isNarrow && dedicatedMode === 'canvas' && !treeMode" class="zoom-pill">
       <button class="zoom-btn" title="缩小" @click="canvasRef && canvasRef.zoomBy(1 / 1.2)"><Icon name="minus" :size="14" /></button>
       <button class="zoom-value" title="重置为 100%" @click="canvasRef && canvasRef.resetView()">{{ Math.round(ws.space.camera.s * 100) }}%</button>
       <button class="zoom-btn" title="放大" @click="canvasRef && canvasRef.zoomBy(1.2)"><Icon name="plus" :size="14" /></button>
@@ -1116,8 +1452,58 @@ const shortHelp = [
       <button class="zoom-btn wide" title="适应全部内容" @click="canvasRef && canvasRef.fitView()"><Icon name="frame" :size="14" /></button>
     </div>
 
+    <!-- 竖屏：右下竖向浮层，缩放与新增合并为同一组 -->
+    <div v-if="isNarrow && dedicatedMode === 'canvas' && !treeMode && !pagesOpen" class="canvas-fab-stack">
+      <div class="zoom-pill">
+        <button class="zoom-btn" title="缩小" @click="canvasRef && canvasRef.zoomBy(1 / 1.2)"><Icon name="minus" :size="14" /></button>
+        <button class="zoom-value" title="重置为 100%" @click="canvasRef && canvasRef.resetView()">{{ Math.round(ws.space.camera.s * 100) }}%</button>
+        <button class="zoom-btn" title="放大" @click="canvasRef && canvasRef.zoomBy(1.2)"><Icon name="plus" :size="14" /></button>
+        <span class="zoom-sep"></span>
+        <button class="zoom-btn wide" title="适应全部内容" @click="canvasRef && canvasRef.fitView()"><Icon name="frame" :size="14" /></button>
+      </div>
+      <button class="canvas-fab-add" title="新建" aria-label="新建" @click="quickAddCanvas">
+        <Icon name="plus" :size="24" />
+      </button>
+    </div>
+
+    <!-- 竖屏：底部浮动工具条（画布页唯一 dock） -->
+    <div v-if="isNarrow && dedicatedMode === 'canvas' && !treeMode" class="mobile-dock-tools" role="toolbar" aria-label="画布工具">
+      <button class="mdt-btn" :class="{ on: ui.tool === 'select' }" title="选择" @click="pickTool('select')">
+        <Icon name="select" :size="20" /><span>选中</span>
+      </button>
+      <button class="mdt-btn" :class="{ on: ui.tool === 'ballpoint' }" title="画笔" @click="pickTool('ballpoint')">
+        <Icon name="pen" :size="20" /><span>画笔</span>
+      </button>
+      <button class="mdt-btn" :class="{ on: mobileTools }" title="更多工具" @click="mobileTools = !mobileTools">
+        <Icon name="more" :size="20" /><span>更多</span>
+      </button>
+      <span class="mdt-sep"></span>
+      <button class="mdt-nav" :class="{ on: pagesOpen }" title="常用页面：上滑或点击展开"
+        @click="togglePages" @pointerdown="onNavPointerDown" @pointerup="onNavPointerUp">
+        <Icon name="arrowup" :size="14" />
+      </button>
+    </div>
+
+    <!-- 常用页面面板：从底栏上方向上展开 -->
+    <div v-if="pagesOpen" class="page-sheet-scrim" @pointerdown="pagesOpen = false"></div>
+    <div v-if="pagesOpen" class="page-sheet" role="menu" aria-label="常用页面">
+      <button v-for="p in commonPages" :key="p.name" class="ps-item" @click="goPage(p)">
+        <Icon :name="p.icon" :size="20" /><span>{{ p.label }}</span>
+      </button>
+    </div>
+
+    <!-- 新手手势提示：首次进入画布出现一次 -->
+    <div v-if="gestureHint && isNarrow && dedicatedMode === 'canvas' && !treeMode" class="gesture-hint"
+      @pointerdown.stop @click="closeGestureHint">
+      <div class="gh-title">画布手势</div>
+      <div class="gh-row"><b>单指拖拽</b><span>平移画布</span></div>
+      <div class="gh-row"><b>双指捏合</b><span>缩放视图</span></div>
+      <div class="gh-row"><b>长按空白</b><span>新建便签 / 粘贴 / 整理</span></div>
+      <div class="gh-foot">点按任意处关闭</div>
+    </div>
+
     <!-- 多选操作条：框选 / 多选后随手可用，不必先去开属性面板 -->
-    <div v-if="dedicatedMode === 'canvas' && ui.selection.length > 1" class="selbar">
+    <div v-if="dedicatedMode === 'canvas' && !treeMode && ui.selection.length > 1" class="selbar">
       <span class="selbar-n"><b>{{ ui.selection.length }}</b> 项已选</span>
       <span class="selbar-sep"></span>
       <button class="selbar-btn" @click="groupSelected">组合<em>G</em></button>
@@ -1127,7 +1513,7 @@ const shortHelp = [
       <button class="selbar-x" title="取消选择 (Esc)" @click="clearSelectionUI"><Icon name="close" :size="12" /></button>
     </div>
 
-    <div v-if="dedicatedMode === 'canvas'" class="stage-meta">
+    <div v-if="dedicatedMode === 'canvas' && !treeMode" class="stage-meta">
       <span>{{ ws.stats().nodes }} 节点</span><i></i>
       <span>{{ ws.stats().drawings }} 笔画</span><i></i>
       <span>{{ currentPath.length }} 层空间</span>
@@ -1135,13 +1521,17 @@ const shortHelp = [
     </div>
 
     <!-- 迷你地图 -->
-    <div class="minimap-slot" v-if="dedicatedMode === 'canvas' && ws.settings.minimap && ui.selection.length < 2">
+    <div class="minimap-slot" v-if="dedicatedMode === 'canvas' && !treeMode && ws.settings.minimap && ui.selection.length < 2">
       <SpaceMinimap :ws="ws" :ui="ui" :stage-w="stageSize.w" :stage-h="stageSize.h"
         @navigate="canvasRef && canvasRef.invalidate()" />
     </div>
 
     <!-- 空间切换动画 -->
     <SpaceOpenFX :fx="fx" :lite="ui.lite" />
+
+    <!-- 竖屏标签页：底部卡片式切换面板（入口在 App 底部 dock） -->
+    <SpaceTabsPanel :open="tabsOpen" :tabs="tabItems" :spaces="tabSpaceOptions"
+      @close="tabsOpen = false" @switch="onTabSwitch" @close-tab="onTabClose" @add="onTabAdd" />
 
     <!-- 空间抽屉 -->
     <div v-if="ui.spaceDrawer" class="drawer-wrap" @click.self="ui.spaceDrawer = false">
@@ -1162,6 +1552,7 @@ const shortHelp = [
               <span class="space-count">{{ sp.children }}</span>
             </button>
             <div class="space-tools">
+              <button title="在新标签打开" @click.stop="openInNewTab(sp.id)"><Icon name="layers" :size="13" /></button>
               <button title="新建子空间" @click.stop="openNewSpace(sp.id)"><Icon name="plus" :size="13" /></button>
               <button v-if="sp.depth > 0" title="重命名" @click.stop="openRenameSpace(sp.id)"><Icon name="edit" :size="13" /></button>
               <button v-if="sp.depth > 0" class="danger" title="删除空间" @click.stop="removeSpace(sp.id)"><Icon name="trash" :size="13" /></button>
@@ -1298,9 +1689,66 @@ const shortHelp = [
   --sp-track: rgba(255,255,255,.16);
 }
 @keyframes appIn { from { opacity: 0; transform: scale(0.994) } to { opacity: 1; transform: none } }
+/* 有自定义壁纸：工作区容器透明，让固定壁纸与遮罩透出 */
+:global([data-has-wallpaper='1'] .space-app) { background: transparent; }
 .canvas-region { position: absolute; inset: 0; }
 /* v3.1.2 模板专用整页视图：占满舞台，顶栏之下 */
 .dedicated-region { position: absolute; inset: 0; top: 54px; overflow: auto; box-sizing: border-box; background: var(--eo-bg); }
+
+/* 竖屏画布工具浮层：顶栏下方一行，不参与顶栏布局，避免横向溢出 */
+.mobile-tools {
+  position: absolute; left: 8px; right: 8px; top: 56px; z-index: 32;
+  display: flex; align-items: center; justify-content: flex-start;
+  padding: 4px 5px; border-radius: 14px;
+  background: var(--sp-card); border: 1px solid var(--sp-line);
+  box-shadow: 0 20px 44px -26px rgba(0, 0, 0, .38);
+}
+@media (max-width: 520px) {
+  .mobile-tools { top: 52px; }
+}
+
+/* ---- 竖屏列表视图（Obsidian 式空间列表：默认入口，可切回画布） ---- */
+.space-tree {
+  position: absolute; inset: 54px 0 0; overflow-y: auto;
+  -webkit-overflow-scrolling: touch; box-sizing: border-box;
+  padding: 6px 12px calc(env(safe-area-inset-bottom, 0px) + 24px);
+  background: var(--eo-bg);
+}
+.st-head { padding: 10px 4px 12px; }
+.st-back {
+  display: inline-flex; align-items: center; gap: 4px; margin-bottom: 8px;
+  padding: 6px 10px 6px 6px; border-radius: 10px; font-size: 12px; font-weight: 600;
+  color: var(--sp-ink-soft); background: var(--sp-fill);
+}
+.st-back:active { transform: scale(.97); }
+.st-head__title { font-size: 22px; font-weight: 800; letter-spacing: -.01em; color: var(--sp-ink); }
+.st-head__sub { margin-top: 3px; font-size: 12px; color: var(--sp-ink-soft); }
+.st-empty { padding: 56px 0; text-align: center; color: var(--sp-ink-soft); font-size: 13px; }
+.st-empty p { margin: 10px 0 14px; }
+.st-group { margin-bottom: 14px; }
+.st-group__head {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  font-size: 11px; font-weight: 700; letter-spacing: .08em;
+  color: var(--sp-ink-faint); text-transform: uppercase;
+}
+.st-group__head em { font-style: normal; opacity: .7; }
+.st-row {
+  display: flex; align-items: center; gap: 11px; width: 100%;
+  padding: 10px 10px; margin-bottom: 6px; border-radius: 14px;
+  background: var(--sp-card); border: 1px solid var(--sp-line);
+  color: var(--sp-ink); text-align: left;
+  transition: transform .16s ease, background .16s ease;
+}
+.st-row:active { transform: scale(.99); background: var(--sp-fill); }
+.st-row__ico {
+  flex: none; width: 34px; height: 34px; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--sp-fill); color: var(--sp-ink-soft);
+}
+.st-row__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.st-row__title { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-row__meta { font-size: 12px; color: var(--sp-ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-row__go { flex: none; color: var(--sp-ink-faint); }
 
 .topbar {
   position: absolute; left: 0; right: 0; top: 0; height: 54px; z-index: 25;
@@ -1350,7 +1798,8 @@ const shortHelp = [
 }
 .more-item { display: flex; align-items: center; gap: 8px; padding: 8px 9px; border-radius: 8px; font-size: 11.5px; font-weight: 600; color: var(--sp-ink-2); text-align: left; }
 .more-item span { flex: 1; }
-.more-item em { font-style: normal; font-size: 10px; color: var(--sp-ink-3); }
+.more-item em { font-style: normal; font-size: 10px; color: var(--sp-ink-3); max-width: 62px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more-item:disabled { opacity: .4; }
 .more-item:hover { background: var(--eo-chip); color: var(--sp-ink); }
 .more-item.on { color: var(--sp-ink); }
 .more-item.on em { color: var(--sp-ink); font-weight: 700; }
@@ -1369,6 +1818,99 @@ const shortHelp = [
 .zoom-value { min-width: 48px; height: 28px; font-size: 11px; font-weight: 700; color: var(--sp-ink); border-radius: 8px; }
 .zoom-value:hover { transform: translateY(var(--eo-lift, -3px)); box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08)); }
 .zoom-sep { width: 1px; height: 16px; background: var(--sp-line); margin: 0 3px; }
+
+/* 竖屏：右下缩放 + 新增合并浮层 */
+.canvas-fab-stack {
+  position: absolute; right: 12px; bottom: 76px; z-index: 22;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.canvas-fab-stack .zoom-pill {
+  position: static; left: auto; right: auto; bottom: auto;
+  flex-direction: column; gap: 2px; padding: 5px 4px; border-radius: 14px;
+}
+.canvas-fab-stack .zoom-sep { width: 18px; height: 1px; margin: 2px 0; }
+.canvas-fab-stack .zoom-btn.wide { width: 28px; }
+.canvas-fab-add {
+  width: 48px; height: 48px; border-radius: 50%;
+  display: grid; place-items: center; color: #FFFFFF; background: var(--eo-primary);
+  box-shadow: 0 14px 30px -10px rgba(44,44,44,.28), inset 0 0 0 1px rgba(255,255,255,.18);
+  transition: transform .18s cubic-bezier(.22,1,.36,1);
+}
+.canvas-fab-add:active { transform: scale(.92); }
+
+/* 竖屏：底部浮动工具条（画布页唯一 dock） */
+.mobile-dock-tools {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 26;
+  display: flex; align-items: center; gap: 2px; padding: 5px 6px;
+  background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 999px;
+  box-shadow: 0 18px 44px -26px rgba(0,0,0,.4), 0 2px 8px rgba(0,0,0,.04);
+  backdrop-filter: blur(12px);
+}
+.mdt-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-width: 52px; height: 46px; padding: 0 6px; border-radius: 999px;
+  color: var(--sp-ink-2); font-size: 9.5px; font-weight: 600;
+  transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+.mdt-btn:active { transform: scale(.94); }
+.mdt-btn.on { color: #FFFFFF; background: var(--eo-primary); }
+.mdt-sep { width: 1px; height: 24px; margin: 0 3px; background: var(--sp-line); }
+.mdt-nav {
+  width: 30px; height: 46px; display: flex; align-items: center; justify-content: center;
+  border-radius: 999px; color: var(--sp-ink-2);
+  transition: background .15s ease;
+}
+.mdt-nav svg { transition: transform .2s ease; }
+.mdt-nav.on { background: var(--sp-fill); }
+.mdt-nav.on svg { transform: rotate(180deg); }
+
+/* 常用页面：底栏上方的四宫格 */
+.page-sheet-scrim { position: absolute; inset: 0; z-index: 27; }
+.page-sheet {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 78px; z-index: 28;
+  width: min(330px, calc(100% - 24px)); padding: 12px;
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+  background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 18px;
+  box-shadow: 0 24px 54px -28px rgba(0,0,0,.42);
+  animation: sheetIn .2s cubic-bezier(.2,.85,.24,1) both;
+}
+@keyframes sheetIn {
+  from { opacity: 0; transform: translate(-50%, 8px) scale(.98); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.ps-item {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px;
+  border-radius: 12px; font-size: 10.5px; font-weight: 600; color: var(--sp-ink-2);
+}
+.ps-item:active { transform: scale(.95); }
+.ps-item:hover { background: var(--sp-fill); color: var(--sp-ink); }
+
+/* 新手手势提示 */
+.gesture-hint {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 70;
+  width: min(320px, calc(100% - 48px)); padding: 18px 18px 14px;
+  background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 18px;
+  box-shadow: 0 28px 64px -34px rgba(0,0,0,.42);
+  animation: ghIn .24s cubic-bezier(.2,.85,.24,1) both;
+}
+@keyframes ghIn {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(.98); }
+  to { opacity: 1; transform: translate(-50%, -50%); }
+}
+.gh-title { font-size: 14px; font-weight: 800; color: var(--sp-ink); margin-bottom: 12px; }
+.gh-row { display: flex; align-items: baseline; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--sp-line); }
+.gh-row b { min-width: 78px; font-size: 12px; font-weight: 700; color: var(--sp-ink); }
+.gh-row span { font-size: 12px; color: var(--sp-ink-2); }
+.gh-foot { margin-top: 12px; font-size: 10.5px; color: var(--sp-ink-3); text-align: center; }
+
+/* 沉浸模式：平移 / 绘制手势时淡出顶栏与浮层 */
+.topbar, .mobile-tools, .mobile-dock-tools, .canvas-fab-stack {
+  transition: opacity .35s ease, transform .35s ease;
+}
+.space-app.is-gesturing .topbar { opacity: 0; pointer-events: none; transform: translateY(-8px); }
+.space-app.is-gesturing .mobile-tools,
+.space-app.is-gesturing .mobile-dock-tools { opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(10px); }
+.space-app.is-gesturing .canvas-fab-stack { opacity: 0; pointer-events: none; transform: translateY(10px); }
 /* 多选操作条：底部居中，避开左下缩放与右下小地图 */
 .selbar {
   position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); z-index: 24;
@@ -1504,25 +2046,35 @@ const shortHelp = [
   .insp-open .minimap-slot { right: 16px; }
 }
 @media (max-width: 899px) {
-  .brand-text { display: none; }
-  .brand { padding-right: 8px; }
+  /* 顶栏精简：导航 / 空间名 / 标签 / 视图切换 /「⋯」 */
+  .brand { display: none; }
   .top-actions .top-btn.wide span { display: none; }
-  .top-btn.icon-only { display: none; }
+  /* 列表/画布切换按钮保留文字，保证竖屏下可发现 */
+  .top-actions .top-btn.tree-toggle { gap: 5px; padding: 0 9px; }
+  .top-actions .top-btn.tree-toggle span { display: inline; }
   .topbar { gap: 8px; padding: 0 10px; height: 50px; }
   .dedicated-region { top: 50px; }
   .crumbs { font-size: 10px; }
-  .zoom-pill { bottom: calc(env(safe-area-inset-bottom, 0px) + 96px); }
+  /* 竖屏：缩放竖排（由 .canvas-fab-stack 承载，与新增按钮合并为右下浮层） */
+  .zoom-pill {
+    left: auto; right: 12px; bottom: 64px;
+    flex-direction: column; gap: 2px; padding: 5px 4px; border-radius: 14px;
+  }
+  .zoom-sep { width: 18px; height: 1px; margin: 2px 0; }
+  .zoom-btn.wide { width: 28px; }
   .selbar { bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); max-width: calc(100vw - 24px); }
   .minimap-slot { display: none; }
   .stage-meta { display: none; }
   .help-grid { grid-template-columns: 1fr; }
   .drawer { width: min(320px, 86vw); }
-  .more-pop { right: -6px; width: 160px; }
+  .more-pop { right: -6px; width: 168px; max-height: calc(100vh - 76px); overflow-y: auto; }
 }
 @media (max-width: 520px) {
-  .brand { display: none; }
-  .crumbs { display: none; }
-  .top-actions .action-group { display: none; }
+  /* 只显示当前空间名，隐藏面包屑层级与分隔符 */
+  .crumbs { display: flex; }
+  .crumb-sep { display: none; }
+  .crumb:not(.on) { display: none; }
+  .crumb.on { max-width: 44vw; overflow: hidden; text-overflow: ellipsis; }
 }
 @media (max-height: 640px) {
   .minimap-slot { display: none; }

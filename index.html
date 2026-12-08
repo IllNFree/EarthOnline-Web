@@ -7,7 +7,7 @@
   <!-- CSP：基础防护，允许内联启动屏样式和 Service Worker，禁止 object/embed/frame
        connect-src 白名单：Steam / 高德 / 天气(open-meteo + bigdatacloud) / 农历(uapis) / 音乐(meting 镜像)
        / AI(deepseek/openai/gemini + 用户自定义 https 服务) / 云同步(本地 8787) -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://webapi.amap.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* ws: wss:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://webapi.amap.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https: http:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* ws: wss:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self';" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="地球Online" />

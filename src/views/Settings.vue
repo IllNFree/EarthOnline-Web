@@ -314,6 +314,12 @@ function pushAppearance() {
   })
   store.applyTheme()
 }
+// 卡片质感：彩色釉面（轻量，默认）/ 磨砂高光（真 backdrop-filter，拖动缩放时自动降级）
+function setCardTexture(v) {
+  store.data.cardTexture = v === 'frost' ? 'frost' : 'glaze'
+  store.persist()
+  store.showToast(v === 'frost' ? '已切换：磨砂高光' : '已切换：彩色釉面')
+}
 
 // ---------- 通知（原「通知中心」整体并入设置，弹窗查看） ----------
 const notifState = ref(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
@@ -635,8 +641,10 @@ async function hardReset() {
             <div class="field">
               <label>自定义壁纸</label>
               <GlassUploader label="点击或拖拽设置壁纸（自动压边，本地存储）" @file="onWallFile" />
-              <div v-if="store.data.wallpaper" class="wall-preview" :style="{ backgroundImage: 'url(' + store.data.wallpaper + ')' }">
-                <button class="btn ghost" style="position:absolute;right:10px;bottom:10px;padding:7px 12px;font-size:12px" @click="clearWall"><Icon name="trash" :size="14" /> 恢复默认</button>
+              <div v-if="store.data.wallpaper" class="wall-set-row">
+                <span class="wall-set-dot" aria-hidden="true"></span>
+                <span class="wall-set-txt">已设置壁纸</span>
+                <button class="btn ghost wall-set-btn" @click="clearWall"><Icon name="trash" :size="14" /> 恢复默认</button>
               </div>
             </div>
             <div class="field">
@@ -653,6 +661,19 @@ async function hardReset() {
               <label>卡片透明度（{{ cardPct }}%）</label>
               <input type="range" min="0" max="100" step="1" v-model.number="cardPct" @input="pushAppearance" style="width:100%" />
               <div class="muted" style="font-size:12px;margin-top:4px">默认 80%（与 Android 一致）：越往右越透底；卡片过透明时会自动为文字加浅色描边保证可读。</div>
+            </div>
+            <!-- 卡片质感：彩色釉面 / 磨砂高光 -->
+            <div class="field">
+              <label>卡片质感</label>
+              <div class="seg-row">
+                <button class="seg-b" :class="{ on: (store.data.cardTexture || 'glaze') === 'glaze' }" @click="setCardTexture('glaze')">
+                  <Icon name="palette" :size="14" /> 彩色釉面
+                </button>
+                <button class="seg-b" :class="{ on: store.data.cardTexture === 'frost' }" @click="setCardTexture('frost')">
+                  <Icon name="sparkles" :size="14" /> 磨砂高光
+                </button>
+              </div>
+              <div class="muted" style="font-size:12px;margin-top:4px">彩色釉面：主题色淡染卡面，轻快清晰；磨砂高光：真实背景模糊 + 顶部高光，质感更强，拖动或缩放时自动降级以保持流畅。</div>
             </div>
             <!-- v2.1.0 终极封板：自定义强调色（同步驱动 Haze 光晕） -->
             <div class="field">
@@ -1009,11 +1030,14 @@ async function hardReset() {
 </template>
 
 <style scoped>
-.wall-preview {
-  position: relative; margin-top: 10px; height: 120px; border-radius: 16px;
-  background-size: cover; background-position: center;
-  border: 1px solid var(--eo-glass-border); box-shadow: inset 0 1px 0 var(--eo-glass-hi);
+.wall-set-row {
+  display: flex; align-items: center; gap: 8px; margin-top: 10px;
+  padding: 8px 12px; border-radius: 12px;
+  background: var(--eo-glass); border: 1px solid var(--eo-glass-border);
 }
+.wall-set-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--eo-primary); flex: none; }
+.wall-set-txt { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--eo-ink); }
+.wall-set-btn { padding: 6px 10px; font-size: 12px; }
 /* 更新日志：固定高度滚动容器 + 细窄滚动条，版本块紧凑排列不被拉伸 */
 .log-scroll {
   max-height: 60vh; overflow-y: auto; overscroll-behavior: contain;
@@ -1152,6 +1176,17 @@ async function hardReset() {
   background: var(--eo-glass-strong); border: 1px dashed var(--eo-glass-border);
 }
 .accent-custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+/* 卡片质感分段控件 */
+.seg-row { display: flex; gap: 6px; margin-top: 4px; padding: 4px; border-radius: 12px; background: var(--eo-glass); border: 1px solid var(--eo-glass-border); }
+.seg-b {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 10px; border-radius: 9px; border: 0; background: transparent; cursor: pointer;
+  font-size: 13px; font-weight: 650; color: var(--eo-ink-soft); font-family: inherit;
+  transition: background .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.seg-b:hover { color: var(--eo-ink); }
+.seg-b.on { background: var(--eo-primary); color: #fff; box-shadow: 0 3px 10px -4px rgba(44, 44, 44, .4); }
 
 /* 3.0 本机存储健康度 */
 .st-health { padding: 2px 0 4px; }

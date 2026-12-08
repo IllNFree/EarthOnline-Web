@@ -44,6 +44,16 @@
   --stack-dy: 18px;
   --eo-radius: 24px;
   --eo-radius-sm: 16px;
+  /* 2026-12-07 画布卡片「彩色釉面」：底色随卡片 --accent 变化，这里只定义结构与阴影 */
+  --eo-card-radius: 20px;
+  --eo-card-pad: 13px 15px 15px;
+  --eo-card-border: color-mix(in srgb, var(--accent, #E8B86D) 24%, transparent);
+  --eo-card-shadow-rest:
+    0 1px 2px rgba(20, 18, 14, 0.03),
+    0 10px 24px -18px color-mix(in srgb, var(--accent, #E8B86D) 55%, rgba(20, 18, 14, 0.32));
+  --eo-card-shadow-lift:
+    0 2px 5px rgba(20, 18, 14, 0.04),
+    0 18px 36px -20px color-mix(in srgb, var(--accent, #E8B86D) 72%, rgba(20, 18, 14, 0.38));
   --eo-statusbar: #FAF9F6;
   /* 记账语义色（仅数据：收入 / 支出），已调成与暖白底相融的低饱和鼠尾草绿 / 陶土红 */
   --eo-good: #8C8C8C;
@@ -80,6 +90,14 @@
   --eo-good: #A8A5A0;
   --eo-bad: #E8E6E1;
   --eo-chip: rgba(255, 255, 255, 0.08);
+  /* 深色卡片：描边提亮，阴影收进暗部 */
+  --eo-card-border: color-mix(in srgb, var(--accent, #E8B86D) 34%, transparent);
+  --eo-card-shadow-rest:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 10px 24px -18px rgba(0, 0, 0, 0.55);
+  --eo-card-shadow-lift:
+    0 2px 6px rgba(0, 0, 0, 0.40),
+    0 18px 38px -20px rgba(0, 0, 0, 0.72);
   /* 模块四：深色模式聚光灯减弱 */
   --spotlight-opacity: 0.40;
   --spotlight-color: rgba(255, 255, 255, 0.16);
@@ -304,66 +322,61 @@ input[type="range"], input[type="checkbox"], input[type="radio"], progress {
 .fade-enter-active, .fade-leave-active { transition: opacity .2s ease, transform .2s ease; }
 .fade-enter-from { opacity: 0; transform: translateY(8px); }
 
-/* ---- 底部悬浮胶囊导航 ---- */
+/* ---- 竖屏底部悬浮胶囊 dock（图标 + 小字，离底悬浮） ---- */
 .bottomnav {
   position: fixed; left: 50%; transform: translateX(-50%);
   bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); z-index: 55;
-  display: flex; align-items: center; gap: 4px;
-  padding: 7px 10px; border-radius: 999px;
+  display: flex; align-items: center; gap: 2px;
+  padding: 7px 9px; border-radius: 999px;
   background: var(--eo-chrome);
   backdrop-filter: blur(24px) saturate(165%);
   -webkit-backdrop-filter: blur(24px) saturate(165%);
   border: 1px solid var(--eo-glass-border);
   box-shadow: var(--eo-shadow), inset 0 1px 0 var(--eo-glass-hi);
   overflow: hidden;
+  transition: opacity .35s ease, transform .35s ease;
 }
 .bottomnav::before {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   background: linear-gradient(125deg, rgba(255, 255, 255, 0.20) 0%, transparent 40%);
   opacity: .8; mix-blend-mode: screen;
 }
-.bottomnav .nav-item {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  width: 54px; height: 48px; border-radius: 999px; color: var(--eo-ink-soft);
-  font-size: 10px; gap: 2px; transition: transform .2s cubic-bezier(.22, 1, .36, 1), color .15s ease, background .15s ease;
+.bottomnav .rail-btn {
   position: relative; z-index: 1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-width: 52px; height: 48px; padding: 0 7px; border-radius: 999px;
+  gap: 2px; color: var(--eo-ink-soft);
+  font-size: 10px; white-space: nowrap;
+  transition: color .15s ease, background .15s ease, transform .2s cubic-bezier(.22, 1, .36, 1);
 }
-.bottomnav .nav-item svg { width: 22px; height: 22px; }
-.bottomnav .nav-item:active { opacity: .72; }
-.bottomnav .nav-item.active {
-  color: var(--eo-ink);
-  background: rgba(44, 44, 44, 0.07);
-  box-shadow: var(--eo-shadow-soft);
-}
-
-/* ---- AI 悬浮入口（FAB）：StarLight 玻璃圆钮 + 暖深灰图标（绝非彩色） ---- */
-.ai-fab {
-  position: fixed; right: 18px; z-index: 58;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
-  width: 56px; height: 56px; border-radius: 50%;
-  display: flex; align-items: center; justify-content: center;
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  border: 1px solid var(--eo-glass-border);
-  color: var(--eo-ink);
-  box-shadow: 0 12px 28px -14px rgba(44, 44, 44, 0.22);
-  overflow: hidden;
-  transition: transform .2s cubic-bezier(.22, 1, .36, 1), box-shadow .2s ease;
-}
-.ai-fab::before {
-  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  background: linear-gradient(125deg, rgba(255, 255, 255, 0.30) 0%, transparent 45%);
-  opacity: .7; mix-blend-mode: screen;
-}
-.ai-fab:hover { opacity: .94; box-shadow: 0 12px 28px -12px rgba(44, 44, 44, 0.26); }
-.ai-fab:active { opacity: .8; }
-.ai-fab svg { width: 26px; height: 26px; position: relative; z-index: 1; }
+.bottomnav .rail-btn svg { width: 21px; height: 21px; }
+.bottomnav .rail-label { line-height: 1.1; letter-spacing: .01em; }
+.bottomnav .rail-btn:active { transform: scale(.92); }
+.bottomnav .rail-btn.active { color: var(--eo-ink); background: rgba(44, 44, 44, 0.07); box-shadow: var(--eo-shadow-soft); }
+/* 沉浸模式：画布平移 / 绘制时底部 dock 一起淡出（由 SpaceWorkspace 控制 html 类名） */
+html.eo-immersive .bottomnav { opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(12px); }
 
 /* ---- 壁纸层（上传自定义壁纸，透明度对齐 Android：wallAlpha × (深色?0.4:1.0)） ---- */
 .wallpaper {
   position: fixed; inset: 0; z-index: 0; pointer-events: none;
   background-size: cover; background-position: center;
+}
+/* 壁纸遮罩：轻量半透明层，只压壁纸、不压卡片；浓度由 App.vue 内联 opacity 控制 */
+.wallpaper-scrim {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: #FAF9F6;
+}
+[data-theme='dark'] .wallpaper-scrim { background: #0C0C0E; }
+/* 有壁纸时玻璃面更实一点，避免文字压在复杂图案上发糊 */
+html[data-has-wallpaper='1'] {
+  --eo-glass: rgba(255, 255, 255, 0.82);
+  --eo-glass-strong: rgba(255, 255, 255, 0.90);
+  --eo-chrome: rgba(255, 255, 255, 0.90);
+}
+[data-theme='dark'][data-has-wallpaper='1'] {
+  --eo-glass: rgba(38, 38, 36, 0.74);
+  --eo-glass-strong: rgba(38, 38, 36, 0.88);
+  --eo-chrome: rgba(38, 38, 36, 0.88);
 }
 
 /* ---- 电脑网站模式：左侧固定垂直导航栏（≥900px 显示；手机端不渲染/不显示） ----
@@ -417,7 +430,7 @@ input[type="range"], input[type="checkbox"], input[type="radio"], progress {
 /* ---- 响应式断点：≥900px = 电脑网站模式 ---- */
 @media (min-width: 900px) {
   .sidebar { display: flex; }
-  .bottomnav, .ai-fab, .install-bar { display: none !important; }
+  .bottomnav, .install-bar { display: none !important; }
   .page {
     left: var(--eo-sidebar-w); bottom: 0;
     padding: 22px 28px 44px;
@@ -593,7 +606,7 @@ input[type="range"], input[type="checkbox"], input[type="radio"], progress {
   box-shadow: inset 0 1px 0 var(--eo-glass-hi); }
 .seg button {
   display: inline-flex; align-items: center; gap: 5px;
-  padding: 6px 14px; border-radius: 999px;
+  padding: 6px 14px; border-radius: 999px; white-space: nowrap;
   font-size: 13px; font-weight: 600; color: var(--eo-ink-soft);
   transition: background .18s ease, color .18s ease, box-shadow var(--eo-lift-dur) var(--eo-lift-ease), transform var(--eo-lift-dur) var(--eo-lift-ease);
 }
@@ -718,7 +731,6 @@ input[type="range"], input[type="checkbox"], input[type="radio"], progress {
 
   /* 悬浮按钮不与内容重叠 */
   .quick-fab { right: 14px; bottom: calc(env(safe-area-inset-bottom, 0px) + 152px); }
-  .ai-fab { right: 14px; bottom: calc(env(safe-area-inset-bottom, 0px) + 92px); }
   .install-bar { display: none; }
   .toast, .haze-toast { max-width: calc(100vw - 24px); }
 
@@ -730,13 +742,11 @@ input[type="range"], input[type="checkbox"], input[type="radio"], progress {
 @media (max-width: 420px) {
   .page { padding-left: 10px; padding-right: 10px; }
   .grid3, .grid4 { grid-template-columns: minmax(0, 1fr); }
-  .bottomnav { gap: 2px; padding: 6px 8px; }
-  .bottomnav .nav-item { width: 52px; }
+  .bottomnav { padding-left: 5px; padding-right: 5px; gap: 0; }
+  .bottomnav .rail-btn { min-width: 48px; padding: 0 5px; }
 }
 
-/* v3.0.2 竖屏：+ 与 AI 两个悬浮球同一水平线右对齐；底部三 Tab 均分 */
-@media (max-width: 899px) and (orientation: portrait) {
-  .ai-fab { right: 18px !important; bottom: calc(env(safe-area-inset-bottom, 0px) + 92px) !important; }
-  .bottomnav { left: 12px; right: 12px; transform: none; justify-content: space-around; }
-  .bottomnav .nav-item { width: 33.33%; max-width: 120px; }
+/* 竖屏：左上角有导航按钮，正文整体下移避免标题被遮挡 */
+@media (max-width: 899px) {
+  .page { padding-top: 56px; }
 }

@@ -600,6 +600,8 @@ export class Workspace {
     if (to.spaceId !== from.spaceId) return null
     // 空间卡是容器入口，既不作为堆叠源也不作为目标，避免「空间卡能叠卡片」的歧义
     if (to.kind === 'space' || from.kind === 'space') return null
+    // 面板卡（任务单/待办集/收藏夹/背包…）也是容器：拖上去是「加入面板」，绝不参与堆叠
+    if (to.kind === 'panel' || from.kind === 'panel') return null
     const hidden = this.hiddenPanelKinds || []
     if (hidden.includes(to.panelKind) || hidden.includes(from.panelKind)) return null
     if (to.stackId && from.stackId === to.stackId) return null
@@ -1075,8 +1077,10 @@ export class Workspace {
     this.settings = Object.assign(defaultSettings(), raw.settings || {})
     this.settings.background = Object.assign(defaultSettings().background, (raw.settings || {}).background || {})
     this.settings.spacing = Object.assign(defaultSettings().spacing, (raw.settings || {}).spacing || {})
-    // v3.1.3 一次性清理：旧版「阅读库 / v2.1 可视化图库」空间整树删除（用户确认不保留）。
-    // 只按明确旧名精确匹配，其余空间与卡片不动；标记写在 root 上，仅执行一次。
+    // v3.1.3 / v3.1.6 一次性清理：旧版「阅读库 / v2.1 可视化图库 / v2.1 可视化重构」空间整树删除（用户确认不保留）。
+    // 匹配策略：① 空间名称命中旧名；② 空间 id 命中 sp_mind_demo（用户可能已重命名，名称匹配不到）；
+    // ③ 演示脑图固定节点 id（n_mind / n_b1..n_b5）残留在任意空间时，连同其子树一并删除，避免孤儿。
+    // 其余空间与卡片不动；标记写在 root 上，仅执行一次。
     if (rootSpace && rootSpace.legacyV21Purged !== 2) {
       const normName = (s) => String(s || '').replace(/\s+/g, '').trim()
       const legacyNames = new Set([
@@ -1085,6 +1089,8 @@ export class Workspace {
       ].map(normName))
       const isLegacyName = (name) => legacyNames.has(normName(name)) ||
         (normName(name).includes('v2.1') && normName(name).includes('可视化'))
+      const legacySpaceIds = new Set(['sp_mind_demo'])
+      const demoNodeIds = new Set(['n_mind', 'n_b1', 'n_b2', 'n_b3', 'n_b4', 'n_b5'])
       const spaceIds = new Set()
       const collectTree = (sid) => {
         if (!sid || spaceIds.has(sid) || !this.spaces[sid]) return
@@ -1092,11 +1098,20 @@ export class Workspace {
         ;(this.spaces[sid].childIds || []).forEach(collectTree)
       }
       Object.values(this.spaces).forEach((sp) => {
-        if (sp.id === 'root' || !isLegacyName(sp.name)) return
-        collectTree(sp.id)
+        if (sp.id === 'root') return
+        if (isLegacyName(sp.name) || legacySpaceIds.has(sp.id)) collectTree(sp.id)
       })
-      if (spaceIds.size) {
-        const cardIds = new Set()
+      // 收集演示节点及其全部后代（不论落在哪个空间），一并清除
+      const nodeById = new Map(this.nodes.map((n) => [n.id, n]))
+      const killNodeIds = new Set()
+      const collectDescendants = (id) => {
+        if (!id || killNodeIds.has(id) || !nodeById.has(id)) return
+        killNodeIds.add(id)
+        ;(nodeById.get(id).childrenIds || []).forEach(collectDescendants)
+      }
+      demoNodeIds.forEach((id) => { if (nodeById.has(id)) collectDescendants(id) })
+      if (spaceIds.size || killNodeIds.size) {
+        const cardIds = new Set(killNodeIds)
         this.nodes.forEach((n) => {
           if (spaceIds.has(n.spaceId)) cardIds.add(n.id)
           if (n.kind === 'space' && spaceIds.has(n.targetSpaceId)) cardIds.add(n.id)
@@ -1289,33 +1304,6 @@ export class Workspace {
       x: -640, y: -260, w: 380, h: 258, color: '#E8B86D', z: 2
     })
     welcome.w = 380; welcome.h = 258
-
-    // 脑图主干
-    const mindRoot = mk({ id: 'n_mind', title: 'v2.1 可视化重构', body: '空间 · 画布 · 节点', x: -120, y: -80, w: 280, h: 110, color: '#2C2C2C', z: 3 })
-    const branches = [
-      { id: 'n_b1', title: '空间层级', body: '面包屑 / Backspace / Esc', color: '#9DB3A0', x: 320, y: -300 },
-      { id: 'n_b2', title: 'Canvas 2D 渲染', body: '四叉树裁剪 · 1000+ 元素', color: '#A8BBCB', x: 360, y: -170 },
-      { id: 'n_b3', title: '脑图节点', body: '坐标 + 拓扑双存', color: '#C99C8C', x: 360, y: -40 },
-      { id: 'n_b4', title: '绘画模块', body: '笔刷 · 形状 · 抬笔成型', color: '#D3A6A6', x: 320, y: 90 },
-      { id: 'n_b5', title: '3D 空间过渡', body: '文件夹展开 · 性能降级', color: '#9A9A96', x: 300, y: 220 }
-    ]
-    branches.forEach((b) => {
-      const n = mk({ id: b.id, title: b.title, body: b.body, x: b.x, y: b.y, w: 240, h: 104, color: b.color, parentId: 'n_mind', z: 4 })
-      mindRoot.childrenIds.push(n.id)
-      link(mindRoot.id, n.id, 'curve')
-    })
-    // 二级节点
-    const leafs = [
-      { parent: 'n_b1', title: '视口持久化', x: 650, y: -330 },
-      { parent: 'n_b1', title: '空间切换 = 状态恢复', x: 650, y: -210 },
-      { parent: 'n_b3', title: '5 种布局算法', x: 650, y: -60 },
-      { parent: 'n_b4', title: '手绘识别', x: 620, y: 70 }
-    ]
-    leafs.forEach((l) => {
-      const n = mk({ title: l.title, x: l.x, y: l.y, w: 210, h: 76, color: '#C8C5BD', parentId: l.parent, z: 5 })
-      this.nodeById(l.parent).childrenIds.push(n.id)
-      link(l.parent, n.id, 'curve')
-    })
 
     // 子空间卡片
     const spaces = [

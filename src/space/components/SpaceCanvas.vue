@@ -21,20 +21,15 @@ import { usePreview } from '../../stores/preview.js'
 import { entityOf, unlinkEdge, setNodeEntity } from '../core/entityRefs.js'
 import { applySpaceTemplate } from '../core/workspace.js'
 
-// 竖屏：单指空白直接平移 + 降低同屏 DOM 卡上限（流畅性）
-let portraitPan = false
-if (typeof window !== 'undefined' && window.matchMedia) {
-  const pmq = window.matchMedia('(max-width: 899px) and (orientation: portrait)')
-  portraitPan = pmq.matches
-  if (pmq.addEventListener) pmq.addEventListener('change', (e) => { portraitPan = e.matches })
-}
 const props = defineProps({
   ws: { type: Object, required: true },
   ui: { type: Object, required: true },
   lite: { type: Boolean, default: false }
 })
-const emit = defineEmits(['space-enter', 'space-new', 'open-media', 'toast', 'selection-change', 'stats', 'ai-summary', 'import-files', 'import-folder', 'tidy-current', 'tidy-all'])
+const emit = defineEmits(['space-enter', 'space-new', 'open-media', 'toast', 'selection-change', 'stats', 'ai-summary', 'import-files', 'import-folder', 'tidy-current', 'tidy-all', 'open-ai', 'gesture'])
 const store = useAppStore()
+// 自定义壁纸：画布透明化，让底层壁纸与遮罩透出
+const hasWallpaper = computed(() => !!store.data.wallpaper)
 const { open: openPreview } = usePreview()
 // 绑定了功能实体的卡片右上角显示关联角标，点击就地预览（不跳页）
 function relCount(n) {
@@ -56,12 +51,22 @@ const canvasEl = ref(null)
 const cardLayer = ref(null)
 const paging = ref(false)
 let pagingTimer = null
+// 缩放/双指手势期间临时降级磨砂（backdrop-filter），松手后自动恢复
+let gestureTimer = null
+function markZooming() {
+  const el = root.value
+  if (!el) return
+  el.classList.add('is-gesturing')
+  if (gestureTimer) clearTimeout(gestureTimer)
+  gestureTimer = setTimeout(() => { gestureTimer = null; el.classList.remove('is-gesturing') }, 160)
+}
 const pressingId = ref(null)
 const linkSourceId = ref(null)
 let cardPress = null
-// 触屏按住不动 250ms 才算拖动；鼠标不需要等待，按下去一动就直接拖（见 armCardPress / armEmptyPress）
+// 卡片：按住 250ms 才可拖动；空白：触屏拖动即平移，长按 500ms 不动弹快捷菜单
 const LONG_PRESS_MS = 250
-// 空白区域按下状态：鼠标按住移动 = 平移画布；未移动就抬起 = 清空选择
+const QUICK_MENU_MS = 500
+// 空白区域按下状态：拖动 = 平移画布；未移动就抬起 = 清空选择
 let emptyPress = null
 // 真正开始拖动（长按到点，或鼠标移动超过容差时立即触发）
 function armCardPress() {
@@ -84,6 +89,7 @@ function armEmptyPress() {
   const ep = emptyPress
   if (!ep || ep.armed) return
   ep.armed = true
+  closeCtxMenu()
   // 从当前指针位置起算，避免画布在起拖瞬间「跳一下」
   startPan(null, { x: ep.cx, y: ep.cy })
   if (root.value) root.value.classList.add('is-panning')
@@ -107,15 +113,48 @@ function beginCardPress(n, sp, prior, pointerType) {
 }
 function beginEmptyPress(sp, pointerType) {
   if (emptyPress) { clearTimeout(emptyPress.timer); emptyPress = null }
+  const touch = pointerType === 'touch'
   emptyPress = {
     sx: sp.x, sy: sp.y, cx: sp.x, cy: sp.y, armed: false,
-    touch: pointerType === 'touch',
+    touch,
+    menuOpened: false,
     // 长按期间手指/鼠标必然有轻微位移，容差太小会让长按提前作废
-    slop: pointerType === 'touch' ? 16 : 10,
+    slop: touch ? 16 : 10,
     timer: setTimeout(() => {
-      armEmptyPress()
-    }, LONG_PRESS_MS)
+      if (!emptyPress || emptyPress.armed) return
+      // 触屏长按不动：弹出快捷菜单；鼠标仍沿用长按后拖拽平移
+      if (touch) openEmptyQuickMenu(sp)
+      else armEmptyPress()
+    }, touch ? QUICK_MENU_MS : LONG_PRESS_MS)
   }
+}
+// 触屏长按空白：就地弹出高频操作菜单（新建便签 / 空间 / 粘贴 / 适配 / AI）
+function openEmptyQuickMenu(sp) {
+  const ep = emptyPress
+  if (ep) ep.menuOpened = true
+  const p = toWorld(sp.x, sp.y)
+  ctxMenu.items = [
+    { label: '新建便签', icon: 'note', action: () => createStickyAt(p.x, p.y) },
+    { label: '新建空间', icon: 'folder', action: () => emit('space-new') },
+    { label: '粘贴到此处', icon: 'copy', action: () => pasteHere(p.x, p.y) },
+    { divider: true },
+    { label: '适应全部内容', icon: 'frame', action: fitView },
+    { label: 'AI 整理', icon: 'sparkles', action: () => emit('open-ai') }
+  ]
+  ctxMenu.open = true
+  ctxMenu.x = Math.min(sp.x, stage.w - 220)
+  ctxMenu.y = Math.min(sp.y, stage.h - 280)
+  ctxMenu.target = null
+}
+function createStickyAt(x, y) {
+  props.ws.pushUndo()
+  const n = props.ws.addNode({ x: x - 125, y: y - 75, w: 250, h: 150, title: '新便利贴', body: '' })
+  if (n && n.id) {
+    props.ui.selection = [n.id]
+    emit('selection-change', props.ui.selection)
+  }
+  props.ws.touch('node:add', { index: true })
+  invalidate()
 }
 // 单击卡片：只切换选中。连线必须先在工具栏开启「连线模式（L）」再依次点两张卡片，
 // 避免「想选第二张卡却意外连出线」（用户明确要求左键单击仅选中）。
@@ -234,6 +273,12 @@ const drag = {
   groupId: null,
   groupStart: null
 }
+// 沉浸模式：平移 / 绘制 / 擦除时通知外层淡出顶栏与底栏
+let gestureActive = false
+function syncGesture() {
+  const on = drag.mode === 'pan' || drag.mode === 'draw' || drag.mode === 'erase'
+  if (on !== gestureActive) { gestureActive = on; emit('gesture', on) }
+}
 const pointers = new Map()
 let pinch = null
 let spaceDown = false
@@ -305,15 +350,46 @@ function spaceNodeForDrop(p, ids) {
   }
   return null
 }
+// 拖放目标面板：把单张任务/Todo 卡拖到「任务单 / 待办集」面板上 = 加入该面板清单
+// （面板是容器，不参与堆叠；这里按卡片中心是否落在面板内判定，和空间卡投放逻辑一致）
+function panelForDrop(p, ids) {
+  const list = props.ws.nodes
+    .filter((n) => n.spaceId === props.ws.currentId && n.kind === 'panel' && !ids.includes(n.id))
+    .sort((a, b) => (b.z || 0) - (a.z || 0))
+  if (!list.length) return null
+  // 1) 指针落在面板范围内即算（最符合直觉：松手时鼠标在面板上）
+  if (p) {
+    for (const panel of list) {
+      if (p.x >= panel.x && p.x <= panel.x + panel.w && p.y >= panel.y && p.y <= panel.y + panel.h) return panel
+    }
+  }
+  // 2) 兜底：被拖卡片与面板重叠 ≥ 35%（或卡片中心落在面板内）
+  for (const id of ids) {
+    const m = props.ws.nodeById(id)
+    if (!m || m.kind === 'panel' || m.kind === 'space') continue
+    for (const panel of list) {
+      const ix = Math.max(0, Math.min(m.x + m.w, panel.x + panel.w) - Math.max(m.x, panel.x))
+      const iy = Math.max(0, Math.min(m.y + m.h, panel.y + panel.h) - Math.max(m.y, panel.y))
+      const overlap = (ix * iy) / Math.max(1, m.w * m.h)
+      const cx = m.x + m.w / 2
+      const cy = m.y + m.h / 2
+      const centerIn = cx >= panel.x && cx <= panel.x + panel.w && cy >= panel.y && cy <= panel.y + panel.h
+      if (overlap >= 0.35 || centerIn) return panel
+    }
+  }
+  return null
+}
 function updateStackHover(p, draggedId) {
   // 明确规则：空间卡是容器，不参与任何堆叠（既不能被叠，也不能去叠别人）
+  // 面板卡（任务单/待办集/收藏夹/背包/日历…）同样是容器：拖到面板上应当是「加入面板」，
+  // 而不是被自动堆叠吞掉，否则和「单个任务加入任务清单」直接冲突。
   const dragged = props.ws.nodeById(draggedId)
-  if (!dragged || dragged.kind === 'space') {
+  if (!dragged || dragged.kind === 'space' || dragged.kind === 'panel') {
     if (stackHover.targetId) resetStackHover()
     return
   }
   const target = nodeAtPoint(p, new Set(props.ui.selection))
-  if (!target || target.id === draggedId) {
+  if (!target || target.id === draggedId || target.kind === 'panel') {
     if (stackHover.targetId) resetStackHover()
     return
   }
@@ -410,6 +486,8 @@ const SINGLE_TYPES = computed(() => {
 // 保证「所有卡片都能缩放」不被渲染方式限制。抓手握把做反向缩放，屏幕上恒定 24px。
 const overlayHandles = computed(() => {
   void props.ui.tick
+  // 组处于选中态时，只给组框一个统一缩放抓手，不再给组内每张卡都挂抓手（避免「抓错卡」）
+  if (props.ui.activeGroup) return []
   const c = props.ws.space.camera
   const inv = 1 / (c.s || 1)
   const domIds = new Set(domNodes.value.map((n) => n.id))
@@ -421,6 +499,17 @@ const overlayHandles = computed(() => {
     if (n) out.push({ node: n, inv })
   }
   return out
+})
+// 组缩放抓手：和卡片右下角抓手完全同一套交互（拖动 = 整组等比缩放），
+// 空组也能缩放；屏幕恒定 24px，不受画布缩放影响。
+const groupOverlay = computed(() => {
+  void props.ui.tick
+  const gid = props.ui.activeGroup
+  if (!gid) return null
+  const b = props.ws.groupRect(gid)
+  if (!b) return null
+  const inv = 1 / (props.ws.space.camera.s || 1)
+  return { b, inv, id: gid }
 })
 const menuTypes = computed(() => {
   if (MENU_SUB.value === 'notes') return NOTE_SUB_TYPES
@@ -454,7 +543,7 @@ const domNodes = computed(() => {
     if (n.x + n.w < v.x || n.x > v.x + v.w || n.y + n.h < v.y || n.y > v.y + v.h) continue
     list.push(n)
   }
-  const max = props.ui.lite ? 12 : (portraitPan ? 8 : 16)
+  const max = props.ui.lite ? 12 : (stage.w < 900 ? 8 : 16)
   let keep = list
   if (keep.length > max) {
     keep = list.slice()
@@ -503,6 +592,14 @@ function contrastInk(hex) {
     ? { main: '#26262A', sub: 'rgba(38, 38, 42, .58)' }
     : { main: '#FFFFFF', sub: 'rgba(255, 255, 255, .72)' }
 }
+// 实心图标块墨色：图形对比按 3:1，亮度 > 0.30 用深墨，否则用白
+function accentInk(hex) {
+  const h = String(hex || '').replace('#', '')
+  if (h.length !== 6) return '#2B2A28'
+  const lin = (v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
+  const L = 0.2126 * lin(parseInt(h.slice(0, 2), 16)) + 0.7152 * lin(parseInt(h.slice(2, 4), 16)) + 0.0722 * lin(parseInt(h.slice(4, 6), 16))
+  return L > 0.30 ? '#2B2A28' : '#FFFFFF'
+}
 function cardStyle(n) {
   const accent = n.color || '#E8B86D'
   const st = {
@@ -512,9 +609,12 @@ function cardStyle(n) {
     height: n.h + 'px',
     zIndex: String(Math.round(n.z || 1)),
     '--accent': accent,
+    // 实心图标块的墨色按主题色亮度自动取深/浅，保证任何配色都清晰
+    '--accent-ink': accentInk(accent),
+    // 2026-12-07「彩色釉面」：卡面只留约 10% 主题色洗染，彩色交给描边 / 图标块 / 数据
     background: themeDark.value
-      ? mixDarkHex(accent, n.kind === 'memo' ? 0.24 : 0.18)
-      : mixHex(accent, n.kind === 'memo' ? 0.5 : 0.62)
+      ? mixDarkHex(accent, n.kind === 'memo' ? 0.30 : 0.14)
+      : mixHex(accent, n.kind === 'memo' ? 0.62 : 0.90)
   }
   // 堆叠组展开（双击切换）：从锚点向左依次排开，收起时回到 18px 错位叠放
   if (n.stackId && stackOpen(n.stackId)) {
@@ -568,6 +668,7 @@ function setSize() {
 onMounted(() => {
   renderer = new SpaceRenderer(canvasEl.value, props.ws)
   renderer.onImageLoad = invalidate
+  renderer.transparentBg = hasWallpaper.value
   setSize()
   ro = new ResizeObserver(() => setSize())
   ro.observe(root.value)
@@ -583,6 +684,10 @@ onMounted(() => {
 
 let unsub = null
 let themeObserver = null
+// 壁纸开关即时生效：切换后重绘一帧
+watch(hasWallpaper, (v) => {
+  if (renderer) { renderer.transparentBg = v; invalidate() }
+})
 onUnmounted(() => {
   cancelAnimationFrame(rafId)
   ro && ro.disconnect()
@@ -713,7 +818,7 @@ function onPointerDown(e) {
   const handle = handleAt(p)
   if (handle) {
     if (handle.type === 'resize' && handle.group) {
-      const g = props.ws.groups[handle.group]; if (g) startGroupResize(p, g, handle.corner); return
+      const g = props.ws.groups[handle.group]; if (g) startGroupResize(p, g, handle.corner, sp); return
     }
     if (handle.type === 'resize') { startResize(props.ws.nodeById(props.ui.selection[0]), handle.corner, sp) ; return }
     if (handle.type === 'connect') { startConnect(props.ws.nodeById(props.ui.selection[0]), handle.side) ; return }
@@ -786,9 +891,8 @@ function onPointerMove(e) {
     emptyPress.cy = sp.y
     if (!emptyPress.armed && Math.hypot(sp.x - emptyPress.sx, sp.y - emptyPress.sy) > emptyPress.slop) {
       clearTimeout(emptyPress.timer)
-      // 鼠标：按住移动即平移；触屏仍要求长按
-      if (emptyPress.touch && !portraitPan) emptyPress = null
-      else armEmptyPress()
+      // 触屏与鼠标一致：移动超过容差即开始平移
+      armEmptyPress()
     }
   }
 
@@ -946,7 +1050,8 @@ function onPointerUp(e) {
   let emptyClick = false
   if (emptyPress) {
     clearTimeout(emptyPress.timer)
-    emptyClick = !isLeave && !emptyPress.armed
+    // 长按已弹出快捷菜单时不把这次抬起当作「点击空白清空选择」
+    emptyClick = !isLeave && !emptyPress.armed && !emptyPress.menuOpened
     emptyPress = null
     if (root.value) root.value.classList.remove('is-panning')
   }
@@ -954,6 +1059,7 @@ function onPointerUp(e) {
     pressClick = null
     emptyClick = false
     if (pointers.size < 2) { pinch = null; drag.mode = 'none' }
+    syncGesture()
     return
   }
   const sp = screenPoint(e)
@@ -1000,6 +1106,7 @@ function onPointerUp(e) {
   props.ui.connectTarget = null
   if (root.value) root.value.classList.remove('is-panning')
   invalidate()
+  syncGesture()
   setCursorDefault()
 }
 
@@ -1034,6 +1141,7 @@ function onPointerCancel(e) {
   props.ui.connectTarget = null
   if (root.value) root.value.classList.remove('is-panning')
   if (pointers.size < 2) pinch = null
+  syncGesture()
   setCursorDefault()
   invalidate()
 }
@@ -1049,6 +1157,7 @@ function stopDrag() {
   preview.value = null
   pointers.clear()
   pinch = null
+  syncGesture()
 }
 
 // ---------- 数据卡片（DOM 叠层）交互 ----------
@@ -1192,6 +1301,20 @@ function saveGroupEdit() {
   groupEdit.open = false
   invalidate()
 }
+// 选中组右下角的缩放手柄：与卡片右下角抓手同一套操作（拖动缩放整组）
+function onGroupResizeGrip(e) {
+  if (e.button !== 0) return
+  const g = props.ws.groups[props.ui.activeGroup]
+  if (!g) return
+  e.stopPropagation()
+  e.preventDefault()
+  const sp = screenPoint(e)
+  const p = toWorld(sp.x, sp.y)
+  try { e.currentTarget.setPointerCapture(e.pointerId) } catch (err) {}
+  pointers.set(e.pointerId, { x: sp.x, y: sp.y })
+  startGroupResize(p, g, 'se', sp)
+  invalidate()
+}
 // 选中卡片右下角的缩放手柄（DOM 卡片盖住了画布角点，这里补一个真实手柄）
 function onCardResize(e, n) {
   if (e.button !== 0) return
@@ -1210,6 +1333,7 @@ function startPan(e, sp) {
   drag.sx = sp.x; drag.sy = sp.y
   drag.startCam = { x: props.ws.space.camera.x, y: props.ws.space.camera.y, s: props.ws.space.camera.s }
   if (root.value) root.value.classList.add('is-panning')
+  syncGesture()
 }
 function onWheel(e) {
   if (newMenu.open) newMenu.open = false
@@ -1239,6 +1363,7 @@ function onWheel(e) {
     const factor = Math.exp(-e.deltaY * 0.0016)
     const next = zoomAt(c, factor, sp.x, sp.y, stage.w, stage.h)
     c.x = next.x; c.y = next.y; c.s = next.s
+    markZooming()
   }
   invalidate()
   props.ui.tick++
@@ -1264,6 +1389,7 @@ function updatePinch() {
   c.s = next.s
   c.x = next.x - (mid.x - pinch.mid.x) / c.s
   c.y = next.y - (mid.y - pinch.mid.y) / c.s
+  markZooming()
   invalidate(); props.ui.tick++
 }
 
@@ -1398,16 +1524,24 @@ function ensureHistory() {
   props.ws.pushUndo()
 }
 // v3.1.4 组缩放与卡片统一：选中组后 handleAt 返回组框四角 resize 手柄 → startGroupResize
-function startGroupResize(p, g, corner) {
+function startGroupResize(p, g, corner, sp) {
   const b = props.ws.groupRect(g.id)
   if (!b || b.w < 1 || b.h < 1) return
   const ids = (g.nodeIds || []).filter((id) => !!props.ws.nodeById(id))
-  if (ids.length < 1) return
-  const minW = Math.max(200, ids.reduce((n, id) => n + Math.min(120, props.ws.nodeById(id).w || 120), 0) + 36)
-  const minH = Math.max(160, ids.reduce((n, id) => n + Math.min(64, props.ws.nodeById(id).h || 64), 0) + 52)
+  // 空组（只放了虚线框、还没拖入卡片）同样允许缩放
+  const minW = ids.length
+    ? Math.max(200, ids.reduce((n, id) => n + Math.min(120, props.ws.nodeById(id).w || 120), 0) + 36)
+    : 120
+  const minH = ids.length
+    ? Math.max(160, ids.reduce((n, id) => n + Math.min(64, props.ws.nodeById(id).h || 64), 0) + 52)
+    : 80
   props.ws.pushUndo()
   drag.mode = 'group-resize'
   drag.moved = false
+  // 必须记录本次拖拽起点：否则 move 时用上一次遗留的 drag.sx/sy，组框会瞬间暴涨/乱跳
+  drag.sx = sp ? sp.x : 0
+  drag.sy = sp ? sp.y : 0
+  drag.historyReady = true
   drag.groupResize = {
     group: g, corner, minW, minH,
     rect: { x: b.x, y: b.y, w: b.w, h: b.h },
@@ -1480,6 +1614,28 @@ function settleMoveDrop(p) {
       if (g) props.ws.addToGroup(g.id, id)
     }
   })
+  // 4) 任务 / Todo 单卡拖到「任务单 / 待办集」面板上：加入该面板清单
+  //    面板有预置筛选标签（filterTag）时把标签补到任务上，保证它在该面板里可见
+  const panel = panelForDrop(p, ids)
+  if (panel && (panel.panelKind === 'task' || panel.panelKind === 'todo')) {
+    const n = props.ws.nodeById(ids[0])
+    const e = n ? entityOf(n) : null
+    const rec = e && e.type === 'task' ? (store.data.tasks || []).find((t) => t.id === e.id) : null
+    if (rec) {
+      const wantTodo = panel.panelKind === 'todo'
+      const isTodo = (rec.taskKind || 'task') === 'todo'
+      if (wantTodo === isTodo) {
+        if (panel.filterTag && !(rec.tags || []).includes(panel.filterTag)) {
+          store.updateTask(rec.id, { tags: (rec.tags || []).concat(panel.filterTag) })
+        }
+        emit('toast', '已加入「' + (panel.title || (wantTodo ? '待办集' : '任务单')) + '」')
+        props.ui.tick++
+        invalidate()
+      } else {
+        emit('toast', wantTodo ? '这是任务卡，请拖到「任务单」' : '这是待办卡，请拖到「待办集」')
+      }
+    }
+  }
 }
 function applyMove(dx, dy) {
   drag.startNodes.forEach((s) => {
@@ -1630,6 +1786,7 @@ function startDraw(p) {
     pts: freehand ? [[p.x, p.y]] : [], x1: p.x, y1: p.y, x2: p.x, y2: p.y
   }
   invalidate()
+  syncGesture()
 }
 function updateDraw(p) {
   const d = preview.value
@@ -1702,6 +1859,7 @@ function startErase(p) {
   eraseStart = true
   props.ws.pushUndo()
   eraseAt(p)
+  syncGesture()
 }
 function eraseAt(p) {
   const tol = 9 / props.ws.space.camera.s
@@ -1729,6 +1887,20 @@ function distToSeg(p, ax, ay, bx, by) {
   let t = ((p.x - ax) * dx + (p.y - ay) * dy) / L
   t = Math.max(0, Math.min(1, t))
   return Math.hypot(p.x - (ax + t * dx), p.y - (ay + t * dy))
+}
+
+// 竖屏底栏「卡片」：在视口中心打开新建卡片菜单（与双击空白一致）
+function openNewMenuAtCenter() {
+  const sx = Math.round(stage.w / 2)
+  const sy = Math.round(stage.h / 2)
+  const p = toWorld(sx, sy)
+  newMenu.open = true
+  newMenu.wx = Math.round(p.x)
+  newMenu.wy = Math.round(p.y)
+  newMenu.sx = Math.max(12, Math.min(stage.w - 300, sx - 140))
+  newMenu.sy = Math.max(64, Math.min(stage.h - 340, sy - 140))
+  MENU_PAGE.value = 'folder'
+  MENU_SUB.value = null
 }
 
 // ---------- 双击 / 右键 ----------
@@ -1790,13 +1962,14 @@ function createSingleRecord(entity) {
 function createCardFromMenu(key) {
   // 「笔记」先下钻：菜单不关，切到 文档卡 / 便利贴 两个选项
   if (key === '__notes') { MENU_SUB.value = 'notes'; return }
+  const sub = MENU_SUB.value
   const wx = newMenu.wx
   const wy = newMenu.wy
   newMenu.open = false
   MENU_SUB.value = null
   // 只在「当前显示的页」里解析类型：文件夹页与单个页存在同名 key（task/todo/…），
   // 合并查找会让单个页永远命中文件夹页的面板项，导致「单个」也生成面板。
-  const pool = MENU_SUB.value === 'notes'
+  const pool = sub === 'notes'
     ? NOTE_SUB_TYPES
     : (MENU_PAGE.value === 'folder' ? FOLDER_TYPES.value : SINGLE_TYPES.value)
   const def = pool.find((c) => c.key === key)
@@ -2222,7 +2395,7 @@ function resetForSpace() {
   invalidate()
 }
 
-defineExpose({ openEditor, fitView, resetView, focusOnNode, invalidate, zoomBy, resetForSpace, getStage: () => stage })
+defineExpose({ openEditor, fitView, resetView, focusOnNode, invalidate, zoomBy, resetForSpace, openNewMenuAtCenter, getStage: () => stage })
 watch(() => props.ui.tick, () => {
   invalidate()
 })
@@ -2240,7 +2413,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 </script>
 
 <template>
-  <div ref="root" class="space-stage" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
+  <div ref="root" class="space-stage" :class="{ 'has-wallpaper': hasWallpaper }" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
     @pointercancel="onPointerCancel" @pointerleave="onPointerLeave" @wheel="onWheel" @dblclick="onDoubleClick" @contextmenu.prevent.stop="onContextMenu">
     <canvas ref="canvasEl" class="space-canvas"></canvas>
 
@@ -2259,8 +2432,15 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
         <button v-if="entityOf(n)" class="sp-rel-badge" :title="'绑定实体 · ' + relCount(n) + ' 条关联（点击预览）'"
           @pointerdown.stop @click.stop="openBoundEntity(n)">⇄ {{ relCount(n) }}</button>
         <button v-if="n.folderCollapsed" class="sp-folder-open" title="展开预览" @pointerdown.stop @click.stop="openFolderPreview(n)">展开预览</button>
-        <div v-if="selectedIds.has(n.id)" class="sp-resize-grip" title="拖动缩放卡片"
+        <div v-if="selectedIds.has(n.id) && !ui.activeGroup" class="sp-resize-grip" title="拖动缩放卡片"
           @pointerdown.stop="onCardResize($event, n)" @dblclick.stop></div>
+      </div>
+
+      <!-- 选中组：右下角统一缩放抓手（和卡片完全一致的操作方式） -->
+      <div v-if="groupOverlay" class="sp-handle-ov" :style="{ left: groupOverlay.b.x + 'px', top: groupOverlay.b.y + 'px', width: groupOverlay.b.w + 'px', height: groupOverlay.b.h + 'px', zIndex: 19999 }">
+        <div class="sp-resize-grip sp-resize-grip--group" title="拖动缩放整组"
+          :style="{ transform: 'scale(' + groupOverlay.inv + ')', transformOrigin: '100% 100%' }"
+          @pointerdown.stop="onGroupResizeGrip" @dblclick.stop></div>
       </div>
 
       <!-- 空间卡 / 媒体卡 / 低缩放场景：同样给右下角缩放抓手 -->
@@ -2402,6 +2582,8 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
   touch-action: none; user-select: none;
   background: var(--sp-bg, #FAF9F6);
 }
+/* 有壁纸：舞台透明，由 renderer 跳过实底填充，壁纸固定视口透出 */
+.space-stage.has-wallpaper { background: transparent; }
 .space-canvas { position: absolute; inset: 0; display: block; }
 .space-stage.is-panning { cursor: default !important; }
 
@@ -2551,11 +2733,12 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 .sp-card-layer.passive .sp-dom-card { pointer-events: none; }
 .sp-dom-card {
   position: absolute; box-sizing: border-box; overflow: hidden;
-  border-radius: 16px; background: var(--sp-card);
-  border: 1px solid var(--sp-line);
-  /* 统一物理反馈：静止微影，悬停整体上浮 + 弥散影（严禁缩放 / 变色） */
-  box-shadow: var(--eo-shadow-rest, 0 1px 3px rgba(0,0,0,.05));
-  padding: 12px 14px 14px; pointer-events: auto; cursor: grab;
+  border-radius: var(--eo-card-radius, 20px); background: var(--sp-card);
+  /* 2026-12-07 彩色釉面：主题色淡描边 + 接触影/彩色弥散影双层 */
+  border: 1px solid var(--eo-card-border, rgba(44, 44, 44, .10));
+  background-clip: padding-box;
+  box-shadow: var(--eo-card-shadow-rest, 0 1px 3px rgba(0,0,0,.05));
+  padding: var(--eo-card-pad, 13px 15px 15px); pointer-events: auto; cursor: grab;
   /* 触屏长按拖动：禁止浏览器接管手势 / 呼出系统菜单，否则长按会被打断 */
   touch-action: none; -webkit-touch-callout: none;
   -webkit-font-smoothing: antialiased;
@@ -2582,7 +2765,35 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 .sp-rel-badge:hover { opacity: 1; transform: translateY(-1px); }
 .sp-dom-card:hover:not(.pressing) {
   transform: translateY(var(--eo-lift, -3px));
-  box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+  box-shadow: var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+}
+/* ---------- 卡片质感：磨砂高光（设置可切换，默认彩色釉面） ---------- */
+/* 只作用于普通数据卡；照片 / 便签 / 时钟 / 音乐 / 地图 / 天气保持各自材质。
+   用 :where() 承载排除列表，避免把选择器权重抬得比手势降级规则还高。 */
+:global([data-card-texture='frost'] .sp-dom-card:not(:where(.kind-image, .kind-memo, .kind-clock, .kind-audio, .kind-map, .kind-weather))) {
+  background-color: color-mix(in srgb, var(--accent, #E8B86D) 9%, rgba(255, 255, 255, .48)) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .32), rgba(255, 255, 255, 0) 54%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  backdrop-filter: blur(16px) saturate(170%);
+  border-color: color-mix(in srgb, var(--accent, #E8B86D) 22%, rgba(255, 255, 255, .45));
+}
+:global([data-theme='dark'][data-card-texture='frost'] .sp-dom-card:not(:where(.kind-image, .kind-memo, .kind-clock, .kind-audio, .kind-map, .kind-weather))) {
+  background-color: color-mix(in srgb, var(--accent, #E8B86D) 12%, rgba(28, 28, 32, .66)) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, 0) 54%) !important;
+  border-color: color-mix(in srgb, var(--accent, #E8B86D) 26%, rgba(255, 255, 255, .14));
+}
+/* 磨砂 + 壁纸：壁纸本身图案复杂，卡面加实一点保证文字对比度（仍保留模糊质感） */
+:global([data-has-wallpaper='1'][data-card-texture='frost'] .sp-dom-card:not(:where(.kind-image, .kind-memo, .kind-clock, .kind-audio, .kind-map, .kind-weather))) {
+  background-color: color-mix(in srgb, var(--accent, #E8B86D) 9%, rgba(255, 255, 255, .70)) !important;
+}
+:global([data-theme='dark'][data-has-wallpaper='1'][data-card-texture='frost'] .sp-dom-card:not(:where(.kind-image, .kind-memo, .kind-clock, .kind-audio, .kind-map, .kind-weather))) {
+  background-color: color-mix(in srgb, var(--accent, #E8B86D) 12%, rgba(28, 28, 32, .80)) !important;
+}
+/* 拖动 / 缩放 / 双指手势期间关闭真实模糊，松手即恢复，保证帧率 */
+.space-stage.is-panning .sp-dom-card,
+.space-stage.is-gesturing .sp-dom-card {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 /* 地图：无卡片边框/底色；静止不留影，悬停仍跟随统一上浮 + 弥散影 */
 .sp-dom-card.kind-map {
@@ -2591,7 +2802,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 }
 .sp-dom-card.kind-map:hover:not(.pressing) {
   transform: translateY(var(--eo-lift, -3px));
-  box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+  box-shadow: var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
 }
 .sp-dom-card.kind-map:active { cursor: grabbing; }
 /* 天气：深色卡自带底色与圆角，节点容器透明；hover 仍保留统一上浮 + 弥散影 */
@@ -2601,19 +2812,19 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 }
 .sp-dom-card.kind-weather:hover:not(.pressing) {
   transform: translateY(var(--eo-lift, -3px));
-  box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+  box-shadow: var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
 }
 .sp-dom-card.selected {
   border-color: transparent;
-  box-shadow: 0 0 0 1.5px var(--sp-ink), var(--eo-shadow-rest, 0 1px 3px rgba(0,0,0,.05));
+  box-shadow: 0 0 0 2px var(--accent, #E8B86D), var(--eo-card-shadow-rest, 0 1px 3px rgba(0,0,0,.05));
 }
 .sp-dom-card.selected:hover:not(.pressing) {
   transform: translateY(var(--eo-lift, -3px));
-  box-shadow: 0 0 0 1.5px var(--sp-ink), var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+  box-shadow: 0 0 0 2px var(--accent, #E8B86D), var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
 }
 .sp-dom-card.hovered:not(.selected) {
   transform: translateY(var(--eo-lift, -3px));
-  box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+  box-shadow: var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
 }
 .sp-dom-card.stacked { filter: brightness(0.97); }
 /* 悬停 1 秒可堆叠的目标提示 */
@@ -2632,7 +2843,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 .sp-dom-card.kind-image.selected { box-shadow: 0 0 0 1.5px var(--sp-ink), 0 8px 22px -8px rgba(0, 0, 0, .28); }
 :global([data-theme='dark']) .sp-dom-card.kind-clock { background: linear-gradient(158deg, #414144 0%, #323234 100%); border-color: rgba(255,255,255,0.08); }
 .sp-dom-card.kind-memo {
-  border-radius: 6px 6px 14px 6px; border-color: rgba(160,140,90,0.28);
+  border-radius: 8px 8px 16px 8px; border-color: color-mix(in srgb, var(--accent, #F2C74F) 34%, transparent);
   box-shadow: 0 1px 3px rgba(120,96,40,0.10);
   padding: 18px 18px 16px;
 }
@@ -2642,7 +2853,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 }
 .sp-dom-card.kind-memo:hover:not(.pressing) {
   transform: translateY(var(--eo-lift, -3px));
-  box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+  box-shadow: var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
 }
 .sp-note-text {
   height: 100%; overflow: hidden; white-space: pre-wrap; word-break: break-word;
@@ -2685,8 +2896,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
   transform: translateY(-2px);
   box-shadow: 0 14px 32px -18px rgba(0,0,0,0.30);
   filter: none;
-}
-.sp-dom-card.link-source { outline: 2px dashed var(--accent, #E8B86D); outline-offset: 3px; }
+}.sp-dom-card.link-source { outline: 2px dashed var(--accent, #E8B86D); outline-offset: 3px; }
 .sp-card-layer.paging .sp-dom-card { transition: left .16s ease, top .16s ease, z-index 0s; }
 /* 堆叠展开 / 收起：仅在切换的 180ms 内启用位移过渡，拖拽时不受影响 */
 .sp-card-layer.stack-anim .sp-dom-card { transition: left .15s ease, top .15s ease; }

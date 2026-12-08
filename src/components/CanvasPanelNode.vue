@@ -5,6 +5,7 @@
 //   日历 = 迷你月历（大卡带当日议程 + 浮层加任务）、笔记 = 列表 / 分页阅读 + 浮层编辑器、
 //   地图 = 锁按钮切换地图模式、相册 = 瀑布流 + 大图、待办 = 分组、记账 = 明细。
 import { computed, ref, reactive, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { usePreview } from '../stores/preview.js'
 import { ACHIEVEMENTS } from '../lib/achievements.js'
@@ -28,6 +29,15 @@ const props = defineProps({
 })
 const store = useAppStore()
 const preview = usePreview()
+// 空状态 CTA：把焦点交还给卡内输入框 / 跳到对应页面
+const router = useRouter()
+const todoInputEl = ref(null)
+const ledgerAmtEl = ref(null)
+function focusTodoInput() { if (todoInputEl.value) todoInputEl.value.focus() }
+function focusLedgerInput() { if (ledgerAmtEl.value) ledgerAmtEl.value.focus() }
+function goBackpack() { try { router.push('/backpack') } catch (e) { /* 路由不可用时静默 */ } }
+// 卡内「查看全部」统一出口：跳到对应独立页面
+function goPage(path) { try { router.push(path) } catch (e) { /* 路由不可用时静默 */ } }
 // v3.1.0：统一筛选（tag 留空显示全部，旧档回退 category）
 const matchFilter = (rec) => !props.filterTag ||
   (Array.isArray(rec.tags) && rec.tags.includes(props.filterTag)) ||
@@ -146,7 +156,8 @@ watch(() => notes.value.total, (n) => { if (notePage.value >= n) notePage.value 
 const currentNote = computed(() => notes.value.list[notePage.value] || null)
 // 窄而高的卡片（默认 264×444）纵向空间足够 → 多列几篇；矮卡少列，避免挤压
 // P1：字号上调后小卡减少条目，避免靠缩字塞内容
-const noteRows = computed(() => notes.value.list.slice(0, sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : 8)))
+// 四段式明细区：xs 2 / 矮卡 3 / 中卡 4，大卡才展开更长列表
+const noteRows = computed(() => notes.value.list.slice(0, sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-lg' ? 8 : 4))))
 function notePrev() { notePage.value = Math.max(0, notePage.value - 1) }
 function noteNext() { notePage.value = Math.min(notes.value.total - 1, notePage.value + 1) }
 const showReader = computed(() => sizeClass.value === 'sz-lg' && !isShort.value)
@@ -227,7 +238,7 @@ const steam = computed(() => {
 const ach = computed(() => {
   const total = ACHIEVEMENTS.length
   const got = store.data.achievements || []
-  const recent = got.slice(-5).reverse().map((a) => {
+  const recent = got.slice(-4).reverse().map((a) => {
     const d = ACHIEVEMENTS.find((x) => x.key === a.key)
     return d ? d.title : a.key
   })
@@ -750,7 +761,7 @@ const taskPanel = computed(() => {
   const open = all.filter((t) => t.status !== 'done')
     .sort((a, b) => ((a.dueDate || '9999') < (b.dueDate || '9999') ? -1 : 1))
   const done = all.filter((t) => t.status === 'done')
-  const max = sizeClass.value === 'sz-xs' ? 3 : (isShort.value ? 4 : (sizeClass.value === 'sz-lg' ? 10 : 7))
+  const max = sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-lg' ? 8 : 4))
   return { total: all.length, openCount: open.length, items: open.concat(done).slice(0, max), more: Math.max(0, all.length - max) }
 })
 function addTaskQuick() {
@@ -819,7 +830,7 @@ const ledger = computed(() => {
     days.push({ key, label: (dt.getMonth() + 1) + '/' + dt.getDate(), today: i === 0, v })
   }
   const weekMax = Math.max(1, ...days.map((d) => d.v))
-  const max = sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-sm' ? 4 : 6))
+  const max = sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-lg' ? 6 : 4))
   // 折线坐标（viewBox 100×40，左右留 4）
   const pts = days.map((d, i) => ({ x: 4 + i * (92 / 6), y: 34 - (d.v / weekMax) * 28 }))
   const linePts = pts.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ')
@@ -908,7 +919,7 @@ function toggleRecTask(r) {
 // ---------- 收藏面板（可在面板内直接新建收藏） ----------
 const collectionPanel = computed(() => {
   const list = store.live.collections.filter(matchFilter).slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1))
-  const max = sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-lg' ? 9 : 6))
+  const max = sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-lg' ? 8 : 4))
   return { total: list.length, items: list.slice(0, max), more: Math.max(0, list.length - max) }
 })
 const newCollection = reactive({ title: '', url: '' })
@@ -1042,7 +1053,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 <template>
   <div class="pn" ref="rootEl" :class="[sizeClass, { short: isShort, 'pn-full': kind === 'weather' }]">
     <div v-if="kind !== 'weather'" class="pn-head">
-      <Icon :name="meta.icon" :size="sizeClass === 'sz-xs' ? 14 : 16" />
+      <span class="pn-ico"><Icon :name="meta.icon" :size="sizeClass === 'sz-xs' ? 13 : 15" /></span>
       <span class="pn-title">{{ title || meta.label }}</span>
       <!-- 笔记：新建入口直接开浮层编辑器 -->
       <button v-if="kind === 'notes'" class="pn-refresh" title="新建笔记" @pointerdown.stop @click.stop="openMemoEditor(null)"><Icon name="plus" :size="16" /></button>
@@ -1073,7 +1084,12 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         </div>
       </div>
       <div v-if="bag.recent" class="pn-foot">最近：{{ bag.recent }}</div>
-      <div v-else class="pn-foot">背包还空着，去「背包」装点东西</div>
+      <div v-else class="pn-empty-art pn-empty-mini">
+        <Icon name="backpack" :size="26" />
+        <div>背包还空着，去装点东西</div>
+        <button class="pn-chip-btn" @pointerdown.stop @click.stop="goBackpack">去背包</button>
+      </div>
+      <button v-if="bag.total" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/backpack')">打开背包 →</button>
     </div>
 
     <!-- 笔记：大卡 = 单篇分页阅读；中小卡 = 列表（中卡带摘要） -->
@@ -1112,11 +1128,16 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
             <span class="pn-note-main">
               <span class="pn-note-t">{{ m.title || '无标题' }}</span>
               <span v-if="sizeClass !== 'sz-xs'" class="pn-note-x">{{ plain(m.markdown) || '空白笔记' }}</span>
+              <span v-if="sizeClass === 'sz-md' || sizeClass === 'sz-lg'" class="pn-note-meta">
+                <span v-if="(m.tags || []).length" class="pn-note-tag">{{ (m.tags || [])[0] }}</span>
+                <span class="pn-note-cnt">{{ plain(m.markdown).length }} 字</span>
+              </span>
             </span>
             <span class="pn-note-del" title="删除笔记" @pointerdown.stop @click.stop="delMemo(m)"><Icon name="x" :size="11" /></span>
           </button>
           <div v-if="!notes.total" class="pn-foot">还没有笔记，点右上角 + 开写</div>
         </div>
+        <button v-if="notes.total > noteRows.length" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/notes')">查看全部 {{ notes.total }} 篇 →</button>
       </template>
     </div>
 
@@ -1130,6 +1151,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
           <span class="pn-photo-del" title="删除" @pointerdown.stop @click.stop="delPhoto(p)"><Icon name="x" :size="11" /></span>
         </button>
       </div>
+      <button v-if="album.total" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/album')">打开相册 →</button>
       <div v-if="album.hasMore" class="hint-sub" style="margin-top:6px">仅显示最近 {{ album.shots.length }} 张 · <button class="link" @pointerdown.stop @click.stop="openPhoto(album.shots[0])">查看全部 {{ album.total }} 张</button></div>
       <div v-else class="pn-empty-art">
         <svg viewBox="0 0 72 56" aria-hidden="true">
@@ -1156,6 +1178,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
       </div>
       <div v-if="map.recent" class="pn-foot">最近：{{ map.recent }}</div>
       <div v-else class="pn-foot">还没去过任何地方</div>
+      <button v-if="map.total" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/map')">查看足迹地图 →</button>
     </div>
 
     <!-- 天气：深色磨砂卡（参考图 5）+ 点击展开详情浮层（参考图 6） -->
@@ -1280,6 +1303,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         </svg>
         <div>去「Steam 游戏库」页拉取一次即可同步</div>
       </div>
+      <button v-if="steam.total" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/steam')">打开 Steam 库 →</button>
     </div>
 
     <!-- 日历：迷你月历；大卡右侧带当日议程；加任务走浮层 -->
@@ -1395,7 +1419,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
           <div v-for="t in taskPanel.items.filter(t => t.status === 'done')" :key="t.id" class="pn-task done">
             <button class="pn-check on" @pointerdown.stop @click.stop="toggleTodo(t)"><Icon name="check" :size="12" /></button>
             <span class="pn-task__title" @pointerdown.stop @click.stop="toggleTodo(t)">{{ t.title }}</span>
-            <span v-if="sizeClass !== 'sz-xs'" class="pn-task__status">✅</span>
+            <span v-if="sizeClass !== 'sz-xs'" class="pn-task__status"><Icon name="check" :size="11" /></span>
             <button class="pn-del" @pointerdown.stop @click.stop="delTodo(t)"><Icon name="x" :size="11" /></button>
           </div>
         </div>
@@ -1482,6 +1506,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         </svg>
         <div>还没有数据 · 记一笔或写篇笔记就会长出来</div>
       </div>
+      <button v-if="!statEmpty" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/stats')">查看数据中心 →</button>
     </div>
 
     <!-- 待办清单：完成率环 + 分组色条 -->
@@ -1511,9 +1536,13 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
           </div>
         </div>
       </div>
-      <div v-if="!todo.groups.length" class="pn-foot">暂无待办，享受清闲时光</div>
+      <div v-if="!todo.groups.length" class="pn-empty-art pn-empty-mini">
+        <Icon name="checklist" :size="26" />
+        <div>今天还没有待办，列一件小事开始</div>
+        <button class="pn-chip-btn" @pointerdown.stop @click.stop="focusTodoInput">添加一条</button>
+      </div>
       <div class="pn-todo-add">
-        <input v-model="newTodo" placeholder="添加待办，回车确认" @pointerdown.stop @keydown.stop.enter="addTodo" />
+        <input ref="todoInputEl" v-model="newTodo" placeholder="添加待办，回车确认" @pointerdown.stop @keydown.stop.enter="addTodo" />
         <button class="pn-add-btn" title="添加待办" @pointerdown.stop @click.stop="addTodo"><Icon name="plus" :size="13" /></button>
       </div>
     </div>
@@ -1559,7 +1588,11 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
           <span class="pn-led__amt" :class="r.type">{{ r.type === 'income' ? '+' : '-' }}{{ r.amount }}</span>
           <button class="pn-del" title="删除" @pointerdown.stop @click.stop="delLedger(r)"><Icon name="x" :size="11" /></button>
         </div>
-        <div v-if="!ledger.filteredRecent.length" class="pn-foot">还没有记账，去「记账」记一笔</div>
+        <div v-if="!ledger.filteredRecent.length" class="pn-empty-art pn-empty-mini">
+          <Icon name="wallet" :size="26" />
+          <div>还没有记账，记一笔看看花销流向</div>
+          <button class="pn-chip-btn" @pointerdown.stop @click.stop="focusLedgerInput">记一笔</button>
+        </div>
       </div>
       <div class="pn-ledger-add">
         <button class="pn-type" :class="ledgerType" title="切换支出 / 收入" @pointerdown.stop @click.stop="toggleLedgerType">{{ ledgerType === 'expense' ? '支出' : '收入' }}</button>
@@ -1567,7 +1600,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
           <option value="">分类</option>
           <option v-for="c in ledgerCats" :key="c.name" :value="c.name">{{ c.name }}</option>
         </select>
-        <input class="pn-ledger-amt" v-model="newLedger.amount" type="number" placeholder="金额" @pointerdown.stop @keydown.stop.enter="addLedger" />
+        <input ref="ledgerAmtEl" class="pn-ledger-amt" v-model="newLedger.amount" type="number" placeholder="金额" @pointerdown.stop @keydown.stop.enter="addLedger" />
         <button class="pn-add-btn" title="记一笔" @pointerdown.stop @click.stop="addLedger"><Icon name="plus" :size="13" /></button>
       </div>
     </div>
@@ -1591,6 +1624,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         </span>
         <span v-if="!ach.recent.length" class="ach-empty">还没有解锁任何成就</span>
       </div>
+      <button class="pn-more-link" @pointerdown.stop @click.stop="goPage('/achievements')">查看成就 →</button>
     </div>
     <!-- v3.1.2 模板专用看板：书架封面墙 / 媒体库三分区 / 旅行看板 -->
     <div v-else-if="kind === 'templateBoard'" class="pn-body pn-tpl" data-scroll>
@@ -1834,9 +1868,19 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 }
 :global([data-theme='dark'] .pn-big .neg) { color: #D99A8C; }
 .pn-head {
-  display: flex; align-items: center; gap: clamp(3px, 1cqw, 6px); flex: none;
-  font-size: clamp(10px, min(3.4cqw, 4.2cqh), 14px); font-weight: 800; color: var(--pn-ink-2, #86868B); opacity: .9;
+  display: flex; align-items: center; gap: clamp(5px, 1.6cqw, 9px); flex: none;
+  font-size: clamp(10px, min(3.4cqw, 4.2cqh), 14px); font-weight: 700;
+  color: var(--pn-ink, #2C2C2C); letter-spacing: -.01em; opacity: 1;
 }
+/* 2026-12-07：卡头图标装进实心主题色圆角块，彩色只占这一小块 */
+.pn-ico {
+  flex: none; width: clamp(20px, 7cqw, 26px); height: clamp(20px, 7cqw, 26px);
+  border-radius: clamp(6px, 2.2cqw, 8px);
+  display: flex; align-items: center; justify-content: center;
+  background: var(--accent, #E2A94F); color: var(--accent-ink, #fff);
+  box-shadow: 0 2px 7px -4px color-mix(in srgb, var(--accent, #E2A94F) 85%, transparent);
+}
+.pn-ico :deep(svg) { stroke-width: 2.1; }
 .pn-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 /* 右侧快捷按钮（Mac 小组件风圆形玻璃键） */
 .pn-refresh {
@@ -1876,7 +1920,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .pn-bar-name { font-size: clamp(8.5px, min(2.5cqw, 3.3cqh), 11.5px); width: clamp(38px, 12cqw, 56px); flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pn-bar-track { flex: 1; height: 5px; border-radius: 999px; background: var(--pn-fill, rgba(44, 44, 44, .06)); overflow: hidden; }
 .pn-bar-track.wide { width: 100%; display: block; margin-top: 6px; }
-.pn-bar-track i { display: block; height: 100%; border-radius: 999px; background: var(--eo-primary); }
+.pn-bar-track i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent, #E2A94F) 55%, #fff), var(--accent, #E2A94F)); }
 .pn-bar-num { font-size: clamp(8.5px, min(2.5cqw, 3.3cqh), 11.5px); width: clamp(16px, 5cqw, 24px); text-align: right; flex: none; opacity: .7; }
 .pn-line {
   display: flex; align-items: center; gap: 5px; font-size: clamp(9.5px, min(2.9cqw, 3.6cqh), 12.5px); color: var(--pn-ink, #2C2C2C);
@@ -2458,7 +2502,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .td-ring { position: relative; flex: none; width: clamp(34px, 13cqw, 52px); aspect-ratio: 1; display: flex; align-items: center; justify-content: center; }
 .td-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .td-ring-bg { fill: none; stroke: var(--pn-fill, rgba(44, 44, 44, .07)); stroke-width: 4.5; }
-.td-ring-fg { fill: none; stroke: #7E9A7E; stroke-width: 4.5; stroke-linecap: round; stroke-dasharray: 100.5; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dashoffset .4s ease; }
+.td-ring-fg { fill: none; stroke: var(--accent, #7E9A7E); stroke-width: 4.5; stroke-linecap: round; stroke-dasharray: 100.5; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dashoffset .4s ease; }
 .td-ring-n { font-size: clamp(10px, 3.2cqw, 14px); font-weight: 800; font-variant-numeric: tabular-nums; }
 .td-hero-m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .td-hero-n { font-size: clamp(14px, 4.8cqw, 22px); font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -2507,7 +2551,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .bag-ring { position: relative; flex: none; width: clamp(34px, 13cqw, 52px); aspect-ratio: 1; display: flex; align-items: center; justify-content: center; }
 .bag-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .bag-ring-bg { fill: none; stroke: var(--pn-fill, rgba(44, 44, 44, .07)); stroke-width: 4.5; }
-.bag-ring-fg { fill: none; stroke: #9285AC; stroke-width: 4.5; stroke-linecap: round; stroke-dasharray: 100.5; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dashoffset .4s ease; }
+.bag-ring-fg { fill: none; stroke: var(--accent, #9285AC); stroke-width: 4.5; stroke-linecap: round; stroke-dasharray: 100.5; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dashoffset .4s ease; }
 .bag-ring-n { font-size: clamp(11px, 3.6cqw, 17px); font-weight: 800; font-variant-numeric: tabular-nums; }
 .bag-hero-m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .bag-hero-l { font-size: clamp(10px, 2.8cqw, 12px); font-weight: 800; }
@@ -2576,7 +2620,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .ach-hero-n i { font-style: normal; font-size: .46em; opacity: .55; margin-left: 2px; }
 .ach-hero-l { font-size: clamp(9px, 2.4cqw, 11px); opacity: .55; }
 .ach-bar { flex: none; height: clamp(5px, 1.4cqh, 8px); border-radius: 99px; background: var(--pn-fill, rgba(44, 44, 44, .07)); overflow: hidden; margin-top: clamp(4px, 1.4cqh, 8px); }
-.ach-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #E2A94F, #C98B35); transition: width .3s ease; }
+.ach-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent, #E2A94F) 62%, #fff), var(--accent, #E2A94F)); transition: width .3s ease; }
 .ach-badges { display: flex; flex-wrap: wrap; gap: 3px; margin-top: clamp(4px, 1.4cqh, 8px); }
 .ach-badge {
   display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 1px clamp(4px, 1.5cqw, 7px);
@@ -2598,10 +2642,10 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .cal-grid .cal-cell:nth-child(7n+7) .cal-lunar { color: #C08A80; opacity: .72; }
 .cal-cell { position: relative; }
 .cal-dom { position: relative; }
-.cal-cell.today .cal-dom { background: #9B8FD6 !important; color: #fff; }
+.cal-cell.today .cal-dom { background: var(--accent, #9B8FD6) !important; color: var(--accent-ink, #fff); }
 .cal-cell.today .cal-dom::after {
   content: ''; position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%);
-  width: 3px; height: 3px; border-radius: 50%; background: #9B8FD6;
+  width: 3px; height: 3px; border-radius: 50%; background: var(--accent, #9B8FD6);
 }
 .cal-fest {
   flex: none; display: flex; align-items: baseline; flex-wrap: nowrap;
@@ -2865,4 +2909,94 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 }
 .cal-items i { cursor: grab; }
 .ca-row { cursor: grab; }
+
+/* ===== 2026-12-07 卡片内容视觉升级（B 彩色釉面） ===== */
+/* 1) 数字统一等宽 + 紧字距，读数时不跳动 */
+.pn-big, .td-hero-n, .bag-ring-n, .ach-hero-n, .st-mini-n, .ca-day, .led-sums b {
+  font-variant-numeric: tabular-nums;
+}
+.pn-big { letter-spacing: -.02em; margin-bottom: 1px; }
+.pn-unit { opacity: .55; }
+/* 2) Hero 区与正文留白 */
+.pn-body { margin-top: 7px; }
+/* 3) 明细行：hover 用主题色淡底，操作按钮再淡入 */
+.pn-task, .pn-led, .pn-note-row, .pn-col-row, .pn-line {
+  border-radius: 7px; transition: background .14s ease;
+}
+@media (hover: hover) {
+  .pn-task:hover, .pn-led:hover, .pn-note-row:hover, .pn-col-row:hover, .pn-line:hover {
+    background: color-mix(in srgb, var(--accent, #E2A94F) 7%, transparent);
+  }
+}
+/* 4) 卡内按钮统一：中性墨色 + 主题色描边；主操作按钮用实心主题色 */
+.pn-refresh, .pn-mini-btn, .pn-chip-btn {
+  color: var(--pn-ink, #2C2C2C);
+  border-color: color-mix(in srgb, var(--accent, #E2A94F) 26%, transparent);
+}
+.pn-add-btn {
+  color: var(--accent-ink, #fff); background: var(--accent, #E2A94F); border-radius: 8px;
+  box-shadow: 0 2px 8px -4px color-mix(in srgb, var(--accent, #E2A94F) 85%, transparent);
+}
+.pn-add-btn:hover { filter: brightness(1.05); }
+/* 5) 进度轨道更淡，填充圆润 */
+.pn-bar-track, .ach-bar { background: color-mix(in srgb, var(--pn-ink, #2C2C2C) 8%, transparent); }
+/* 6) 空状态：插画 + 文案留白统一，可读性提高 */
+.pn-empty-art { opacity: .72; }
+.pn-empty-art > div { max-width: 92%; }
+.pn-empty { opacity: .72; }
+/* 卡内嵌空状态（不撑满全高，给下方输入框留位） */
+.pn-empty-mini {
+  height: auto; min-height: 0; padding: clamp(8px, 3cqh, 18px) 6px;
+  gap: clamp(4px, 1.6cqh, 9px);
+}
+.pn-empty-mini svg { width: auto; max-height: none; color: color-mix(in srgb, var(--accent, #E2A94F) 62%, var(--pn-ink, #2C2C2C)); }
+.pn-empty-mini .pn-chip-btn { margin-top: 2px; }
+/* 矮卡（如 300×210 的待办 / 260×214 的背包）只保留图标 + 按钮，避免挤压输入行 */
+@container pn (max-height: 250px) {
+  .pn-empty-mini { padding: clamp(4px, 1.6cqh, 10px) 4px; gap: 3px; }
+  .pn-empty-mini > div { display: none; }
+  .pn-empty-mini svg { width: clamp(18px, 7cqw, 24px); height: auto; }
+  /* 记账卡本身已有金额与折线，矮卡直接隐藏空状态，优先露出输入行 */
+  .pn-ledger-panel .pn-empty-mini { display: none; }
+}
+/* 7) 相册：悬停只做轻微放大，避免抖动 */
+.pn-photo { border-radius: 10px; }
+.pn-photo:hover img { transform: scale(1.03); }
+/* 8) 日历今日格与选中态用主题色 */
+.cal-cell.today .cal-dom { box-shadow: 0 3px 9px -4px color-mix(in srgb, var(--accent, #E2A94F) 80%, transparent); color: var(--accent-ink, #fff); }
+/* 9) 表头小标题统一字重 */
+.st-name, .led-name { font-weight: 700; letter-spacing: -.01em; }
+/* 10) 卡内分段控件 / 折线 / 焦点色统一走卡片主题色，不再用全局蓝 */
+.pn-cal-view__b.on, .led-tabs button.on, .led-pill.on, .st-tabs button.on {
+  background: var(--accent, #E2A94F); color: var(--accent-ink, #fff);
+}
+.led-line { stroke: color-mix(in srgb, var(--accent, #E2A94F) 74%, #2C2C2C); }
+.led-pt { stroke: color-mix(in srgb, var(--accent, #E2A94F) 74%, #2C2C2C); }
+.led-pt.on { fill: color-mix(in srgb, var(--accent, #E2A94F) 74%, #2C2C2C); }
+.pn-map-zoom input[type=range] { accent-color: var(--accent, #E2A94F); }
+.pn-cal-nav, .cal-today-b, .pn-cal-view__b, .ca-add, .led-more {
+  color: var(--pn-ink-2, #6B6862);
+}
+.cal-today-b, .pn-cal-view__b, .ca-add {
+  border-color: color-mix(in srgb, var(--accent, #E2A94F) 24%, transparent);
+}
+/* 11) 四段式收口：明细列表末尾的「查看全部」行动入口 */
+.pn-more-link {
+  display: block; width: fit-content; margin: 6px 0 0 auto; padding: 3px 2px;
+  border: 0; background: transparent; cursor: pointer; font-family: inherit;
+  font-size: clamp(9px, min(2.6cqw, 3.4cqh), 11.5px); font-weight: 650;
+  color: color-mix(in srgb, var(--accent, #E2A94F) 70%, var(--pn-ink, #2C2C2C));
+  border-radius: 6px; transition: background .14s ease;
+}
+.pn-more-link:hover { background: color-mix(in srgb, var(--accent, #E2A94F) 10%, transparent); }
+.pn.sz-xs .pn-more-link, .pn.short .pn-more-link { display: none; }
+/* 12) 笔记行补充元信息：标签 chip + 字数 */
+.pn-note-meta { display: flex; align-items: center; gap: 5px; margin-top: 1px; }
+.pn-note-tag {
+  max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: clamp(8px, 2.2cqw, 10px); font-weight: 650; padding: 0 5px; line-height: 15px;
+  border-radius: 999px; color: color-mix(in srgb, var(--accent, #E2A94F) 62%, var(--pn-ink, #2C2C2C));
+  background: color-mix(in srgb, var(--accent, #E2A94F) 12%, transparent);
+}
+.pn-note-cnt { font-size: clamp(8px, 2.2cqw, 10px); opacity: .5; font-variant-numeric: tabular-nums; }
 </style>

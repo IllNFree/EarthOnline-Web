@@ -353,6 +353,8 @@ export class SpaceRenderer {
     this.dpr = Math.min(2, window.devicePixelRatio || 1)
     this.onImageLoad = null
     this.lastImageRequest = 0
+    // 有自定义壁纸时置 true：画布保持透明，让底层壁纸透出（由 SpaceCanvas 同步）
+    this.transparentBg = false
   }
 
   resize(w, h, dpr = Math.min(2, window.devicePixelRatio || 1)) {
@@ -370,9 +372,11 @@ export class SpaceRenderer {
     const s = cam.s
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0)
     ctx.clearRect(0, 0, this.w, this.h)
-    // 背景先铺满（屏幕空间）
-    ctx.fillStyle = isDark() ? '#141416' : (state.flat ? '#F7F6F2' : '#FAF9F6')
-    ctx.fillRect(0, 0, this.w, this.h)
+    // 背景先铺满（屏幕空间）；有壁纸时保持透明，让底层壁纸与遮罩透出
+    if (!this.transparentBg) {
+      ctx.fillStyle = isDark() ? '#141416' : (state.flat ? '#F7F6F2' : '#FAF9F6')
+      ctx.fillRect(0, 0, this.w, this.h)
+    }
 
     this.drawBackground(state)
 
@@ -572,7 +576,7 @@ export class SpaceRenderer {
     // 并移除旧的固定行列上限 —— 画布缩到极小时也能铺满整个视口，不再露出边缘空带。
     let step = 24
     while (step * s < 10) step *= 2
-    const alpha = Math.min(0.7, Math.max(0.05, opacity))
+    const alpha = Math.min(0.7, Math.max(0.05, opacity)) * (this.transparentBg ? 0.6 : 1)
     // 图案颜色随主题：深色用白色线，浅色保持暖灰
     const mode = isDark() ? 'rgba(255,255,255,' : 'rgba(44,44,44,'
     if (pattern === 'dots') {

@@ -71,10 +71,8 @@ const isElectronShell = !!(window.eoDesktop && window.eoDesktop.isDesktop)
 // 模块五：FAB 自适应 —— 宽屏（≥1024px）/ 横屏隐藏，移动端 / 竖屏窄屏显示（触控可达）
 const isWide = useMediaQuery('(min-width: 1024px)')
 const isPortrait = useMediaQuery('(orientation: portrait)')
-// 规则：PC 宽屏隐藏；横屏隐藏；窄屏竖屏显示
-const showFab = computed(() => !isWide.value && (isPortrait.value || !isDesktop.value))
-// AI 悬浮入口只在创作类页面出现，避免遮挡设置/成就等页面的底部控件
-const showAiFab = computed(() => !isDesktop.value && !moreOpen.value && ['home', 'tasks', 'backpack', 'notes'].includes(route.name))
+// 规则：PC 宽屏隐藏；横屏隐藏；窄屏竖屏显示；画布页由画布自带「+」浮层，避免重复
+const showFab = computed(() => !isWide.value && (isPortrait.value || !isDesktop.value) && route.name !== 'home')
 
 // 壁纸层：wallAlpha 存的是「不透明度 alpha」(0=完全透明看不见, 1=完全实体)
 // 滑块展示「透明度」(0%=实体, 100%=彻底透明)，因此这里用的是 1 - 透明度
@@ -93,50 +91,31 @@ const wallStyle = computed(() => {
   }
   return style
 })
+// 壁纸遮罩（scrim）：压暗壁纸但不压暗卡片，保证文字对比度；
+// 浓度随壁纸不透明度线性变化（壁纸越淡，遮罩越轻），标准档约 55%。
+const hasWallpaper = computed(() => !!store.data.wallpaper)
+const wallScrimStyle = computed(() => {
+  if (!store.data.wallpaper) return null
+  const raw = Number(store.data.wallAlpha)
+  const alpha = isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 1
+  return { opacity: Math.min(0.62, 0.56 * alpha) }
+})
+// 全局可读性开关：其他样式据此适度提高玻璃底不透明度
+watchEffect(() => {
+  try { document.documentElement.dataset.hasWallpaper = hasWallpaper.value ? '1' : '0' } catch (e) {}
+})
 
-// 手机底栏：只放 5 个最高频入口；其余全部收进「更多」
-// 竖屏底部三 Tab（任务 / 画布 / 笔记）；其余入口统一收进右滑侧栏
-const navItems = [
-  { name: 'tasks', icon: 'tasks', label: '任务' },
-  { name: 'home', icon: 'layout', label: '画布' },
-  { name: 'notes', icon: 'note', label: '笔记' }
-]
-// 「更多」抽屉：保证手机端所有页面可达（Steam 跟随插件开关）
-const MORE_PAGES = [
-  { name: 'profile', icon: 'user', label: '个人主页' },
-  { name: 'dashboard', icon: 'chart', label: '数据中心' },
-  { name: 'album', icon: 'album', label: '相册' },
-  { name: 'map', icon: 'map-pin', label: '足迹' },
-  { name: 'ledger', icon: 'wallet', label: '记账' },
-  { name: 'achievements', icon: 'trophy', label: '成就殿堂' },
-  { name: 'ai', icon: 'sparkles', label: 'AI 中枢' },
-  { name: 'plugins', icon: 'puzzle', label: '插件中心' },
-  { name: 'steam', icon: 'cloud', label: 'Steam' },
-  { name: 'trash', icon: 'trash', label: '回收站' },
-  { name: 'settings', icon: 'settings', label: '设置' }
-]
-const moreOpen = ref(false)
-// 右滑侧栏九项（用户指定）：个人页面 / 背包 / 相册 / 足迹 / 记账 / 数据中心 / 成就殿堂 / 插件 / 设置
-const DRAWER_PAGES = [
-  { name: 'profile', icon: 'user', label: '个人页面' },
-  { name: 'backpack', icon: 'backpack', label: '背包' },
-  { name: 'album', icon: 'album', label: '相册' },
-  { name: 'map', icon: 'map-pin', label: '足迹' },
-  { name: 'ledger', icon: 'wallet', label: '记账' },
-  { name: 'dashboard', icon: 'chart', label: '数据中心' },
-  { name: 'achievements', icon: 'trophy', label: '成就殿堂' },
-  { name: 'plugins', icon: 'puzzle', label: '插件' },
-  { name: 'settings', icon: 'settings', label: '设置' }
-]
+// 竖屏底部：4 个高频入口（组合页顶部自带切换）。导航移到左上角，搜索收进抽屉。
 const sideDrawerOpen = ref(false)
-function goDrawer(n) { sideDrawerOpen.value = false; routerPush('/' + n.name) }
-const moreItems = computed(() => MORE_PAGES.filter((n) => n.name !== 'steam' || builtinEnabled(store, 'steam')))
-const moreActive = computed(() => moreItems.value.some((n) => route.name === n.name))
-function goMore(n) {
-  moreOpen.value = false
-  if (n.name === '__search') openSearch()
-  else routerPush('/' + n.name)
-}
+const navItems = [
+  { name: 'home', icon: 'layout', label: '画布', to: '/' },
+  { name: 'work', icon: 'tasks', label: '任务·笔记', to: '/work' },
+  { name: 'life', icon: 'backpack', label: '生活', to: '/life' },
+  { name: 'ledger', icon: 'wallet', label: '记账', to: '/ledger' }
+]
+function onRail(n) { routerPush(n.to) }
+// 竖屏左上角导航按钮：画布页由 SpaceWorkspace 顶栏内渲染，其余页面用全局浮动按钮
+function openNavDrawer() { sideDrawerOpen.value = true }
 // 电脑侧边栏导航（分组，覆盖全部页面）；白板已收拢至主页内部 Tab，不再单独入口
 const sideGroups = [
   { label: '主功能', items: [
@@ -166,6 +145,7 @@ const visibleSideGroups = computed(() => sideGroups.map((g) => ({
   items: g.items.filter((n) => n.name !== 'steam' || builtinEnabled(store, 'steam'))
 })))
 function goSide(n) {
+  sideDrawerOpen.value = false
   routerPush('/' + (n.name === 'home' ? '' : n.name))
 }
 const profile = computed(() => store.data.profile)
@@ -179,9 +159,11 @@ const avatarStyle = computed(() => avatarSrc.value
   : {})
 const title = computed(() => route.meta.title || '地球Online')
 // 卡片圆角（设置页可调）→ 全局 CSS 变量
+// 卡片质感（彩色釉面 / 磨砂高光）→ 根节点 data-card-texture，画布卡片样式据此切换
 watchEffect(() => {
   const r = Number(store.data.cardRadius) || 18
   try { document.documentElement.style.setProperty('--eo-card-radius', r + 'px') } catch (e) {}
+  try { document.documentElement.dataset.cardTexture = store.data.cardTexture === 'frost' ? 'frost' : 'glaze' } catch (e) {}
 })
 // 侧边栏折叠态（本地持久化）：桌面端常驻悬浮导航
 const navCollapsed = ref(false)
@@ -269,6 +251,8 @@ onMounted(() => {
   }
   window.addEventListener('touchstart', onSwipeStart, { passive: true })
   window.addEventListener('touchend', onSwipeEnd, { passive: true })
+  // 画布页顶栏内的导航按钮通过事件唤起左抽屉
+  window.addEventListener('eo-open-nav', openNavDrawer)
   // 无后端跨设备同步：启动时从 WebDAV 拉一次，仅当远端比本地新才落库（含画布快照）
   setTimeout(async () => {
     try {
@@ -322,7 +306,7 @@ onMounted(() => {
       return
     }
     if (e.key !== 'Escape') return
-    if (moreOpen.value) { moreOpen.value = false; return }
+    if (sideDrawerOpen.value) { sideDrawerOpen.value = false; return }
     if (dialog.open) { dialog.close(false); return }
     if (store.searchOpen) { store.toggleSearch(false); return }
     const ev = new CustomEvent('eo-esc')
@@ -341,6 +325,7 @@ onUnmounted(() => {
   if (spotlightHandler) document.removeEventListener('pointermove', spotlightHandler)
   if (escHandler) document.removeEventListener('keydown', escHandler)
   if (ctxHandler) document.removeEventListener('contextmenu', ctxHandler)
+  window.removeEventListener('eo-open-nav', openNavDrawer)
 })
 </script>
 
@@ -351,6 +336,7 @@ onUnmounted(() => {
   </div>
 
   <div v-if="wallStyle" class="wallpaper" :style="wallStyle" aria-hidden="true"></div>
+  <div v-if="wallScrimStyle" class="wallpaper-scrim" :style="wallScrimStyle" aria-hidden="true"></div>
 
   <!-- 电脑网站模式：左侧固定垂直导航栏（≥900px）——贴死最左侧、通高、无品牌块，主菜单顶格 -->
   <aside v-if="isDesktop && route.name !== 'music'" class="sidebar" :class="{ 'is-collapsed': navCollapsed }" aria-label="主导航">
@@ -410,13 +396,8 @@ onUnmounted(() => {
   </main>
 
   <!-- 全局新增 FAB：移动端 / 竖屏窄屏显示（触控可达）；PC 宽屏隐藏（已有快捷入口与右键菜单） -->
-  <motion.button v-if="store.quickAdd && showFab && !moreOpen" class="quick-fab" :while-hover="{ y: -1, scale: 1.02 }" :while-press="{ scale: 0.94 }" :transition="{ type: 'spring', stiffness: 420, damping: 24 }" @click="store.runQuickAdd()" aria-label="新增">
+  <motion.button v-if="store.quickAdd && showFab" class="quick-fab" :while-hover="{ y: -1, scale: 1.02 }" :while-press="{ scale: 0.94 }" :transition="{ type: 'spring', stiffness: 420, damping: 24 }" @click="store.runQuickAdd()" aria-label="新增">
     <Icon name="plus" :size="26" />
-  </motion.button>
-
-  <!-- AI 快捷中枢悬浮入口（手机 PWA 模式专属） -->
-  <motion.button v-if="showAiFab" class="ai-fab" :while-hover="{ y: -1, scale: 1.02 }" :while-press="{ scale: 0.94 }" :transition="{ type: 'spring', stiffness: 420, damping: 24 }" @click="$router.push('/ai')" aria-label="AI 中枢">
-    <Icon name="sparkles" :size="26" />
   </motion.button>
 
   <!-- 断网全局提示横幅（对齐 Android NetworkMonitor 离线横幅） -->
@@ -430,58 +411,57 @@ onUnmounted(() => {
   <!-- 全局搜索面板（独立组件：GlobalSearchPanel.vue）-->
   <GlobalSearchPanel @close="closeSearch" @go="goResult" />
 
-  <!-- 手机端「更多」抽屉：搜索 + 全部次级页面，保证竖屏下无死角可达 -->
-  <transition name="fade">
-    <div v-if="!isDesktop && moreOpen" class="more-mask" @click.self="moreOpen = false">
-      <div class="more-sheet glass glass-strong">
-        <div class="more-head">
-          <span>更多</span>
-          <button class="ghost-btn" @click="moreOpen = false" aria-label="关闭"><Icon name="x" :size="16" /></button>
-        </div>
-        <button v-if="store.installPrompt" class="more-install" @click="installNow(); moreOpen = false">
-          <Icon name="download" :size="16" /> 安装「地球Online」到桌面
-        </button>
-        <div class="more-grid">
-          <button class="more-cell" @click="goMore({ name: '__search' })">
-            <span class="more-cell__ico"><Icon name="search" :size="22" /></span>
-            <span>搜索</span>
-          </button>
-          <button v-for="n in moreItems" :key="n.name" class="more-cell"
-            :class="{ active: route.name === n.name }" @click="goMore(n)">
-            <span class="more-cell__ico"><Icon :name="n.icon" :size="22" /></span>
-            <span>{{ n.label }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  </transition>
-
-  <!-- 竖屏右滑侧栏：全局可达，九项 -->
+  <!-- 竖屏唯一左抽屉：全部页面分组（替代原「九宫格更多」+「右滑抽屉」两套重复入口） -->
   <transition name="fade">
     <div v-if="!isDesktop && sideDrawerOpen" class="side-drawer-mask" @click.self="sideDrawerOpen = false">
-      <aside class="side-drawer glass" @click.stop>
+      <aside class="side-drawer glass" @click.stop aria-label="全部页面">
         <div class="sd-head">
-          <span class="sd-title">全部功能</span>
+          <span class="sd-title">导航</span>
           <button class="ghost-btn" @click="sideDrawerOpen = false" aria-label="关闭"><Icon name="x" :size="18" /></button>
         </div>
-        <button v-for="n in DRAWER_PAGES" :key="n.name" class="sd-item" :class="{ active: route.name === n.name }" @click="goDrawer(n)">
-          <Icon :name="n.icon" :size="18" /><span>{{ n.label }}</span>
+        <div class="sd-scroll">
+          <button class="sd-search" @click="sideDrawerOpen = false; openSearch()">
+            <Icon name="search" :size="17" /><span>全局搜索</span>
+          </button>
+          <template v-for="g in visibleSideGroups" :key="g.label">
+            <div class="sd-section">{{ g.label }}</div>
+            <button v-for="n in g.items" :key="n.name" class="sd-item" :class="{ active: route.name === n.name }" @click="goSide(n)">
+              <Icon :name="n.icon" :size="18" /><span>{{ n.label }}</span>
+            </button>
+          </template>
+          <button v-if="store.installPrompt" class="sd-install" @click="installNow(); sideDrawerOpen = false">
+            <Icon name="download" :size="16" /> 安装到桌面
+          </button>
+        </div>
+        <button class="sd-user" @click="sideDrawerOpen = false; routerPush('/profile')">
+          <span class="sd-user__avatar" :style="avatarStyle">
+            <img v-if="avatarSrc" :src="avatarSrc" alt="" @error="avatarBroken = true" style="width:100%;height:100%;object-fit:cover;display:block" />
+            <span v-else-if="displayName" class="sd-user__letter">{{ displayName[0] }}</span>
+            <Icon v-else name="user" :size="18" />
+          </span>
+          <span class="sd-user__name">{{ displayName || '个人主页' }}</span>
+          <Icon name="chevron-right" :size="15" />
         </button>
-        <div class="sd-hint">从左边缘右滑可再次呼出</div>
+        <div class="sd-hint">从左边缘右滑可呼出</div>
       </aside>
     </div>
   </transition>
 
-  <!-- 手机 PWA 模式：底部悬浮胶囊导航（<900px） -->
-  <nav v-if="!isDesktop && route.name !== 'music'" class="bottomnav">
-    <motion.button v-for="n in navItems" :key="n.name" class="nav-item"
-      :class="{ active: n.name === '__more' ? moreActive : route.name === n.name }"
-      :while-press="{ scale: 0.9 }" :transition="{ type: 'spring', stiffness: 420, damping: 22 }"
-      @click="n.name === '__more' ? (moreOpen = true) : $router.push('/' + (n.name === 'home' ? '' : n.name))">
-      <Icon :name="n.icon" />
-      <span>{{ n.label }}</span>
+  <!-- 手机 PWA：底部悬浮胶囊 dock（竖屏常用入口；画布页由画布自带工具条承担，避免两条 dock 叠加） -->
+  <nav v-if="!isDesktop && route.name !== 'music' && route.name !== 'home'" class="bottomnav" aria-label="主导航">
+    <motion.button v-for="n in navItems" :key="n.name" class="rail-btn"
+      :class="{ active: route.name === n.name }"
+      :while-press="{ scale: 0.88 }" :transition="{ type: 'spring', stiffness: 420, damping: 22 }"
+      :aria-label="n.label" :title="n.label" @click="onRail(n)">
+      <Icon :name="n.icon" :size="22" />
+      <span class="rail-label">{{ n.label }}</span>
     </motion.button>
   </nav>
+
+  <!-- 竖屏左上角导航入口（画布页由 SpaceWorkspace 顶栏内渲染，避免与顶栏重叠） -->
+  <button v-if="!isDesktop && route.name !== 'music' && route.name !== 'home'" class="nav-fab" aria-label="导航" title="导航" @click="openNavDrawer">
+    <Icon name="waterfall" :size="20" />
+  </button>
 
   <!-- 安装引导横幅 -->
   <div v-if="store.installPrompt" class="install-bar glass">
@@ -614,55 +594,65 @@ onUnmounted(() => {
 .side-user__meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .side-user__name { font-weight: 700; font-size: 14px; color: var(--eo-ink); }
 
-/* ---- 手机「更多」抽屉 ---- */
-.more-mask {
-  position: fixed; inset: 0; z-index: 80;
-  background: rgba(28, 28, 27, .34); backdrop-filter: blur(6px);
-  display: flex; align-items: flex-end;
+/* ---- 竖屏唯一左抽屉（Obsidian 式：分组页面列表 + 底部个人） ---- */
+.side-drawer-mask { position: fixed; inset: 0; z-index: 80; background: rgba(44,44,44,.24); display: flex; }
+.side-drawer {
+  width: min(84vw, 312px); height: 100%; display: flex; flex-direction: column;
+  border-radius: 0 20px 20px 0; padding: 16px 12px calc(14px + env(safe-area-inset-bottom));
+  overflow: hidden;
 }
-.more-sheet {
-  width: 100%; max-height: 72vh; overflow-y: auto;
-  padding: 10px 14px calc(18px + env(safe-area-inset-bottom, 0px));
-  border-radius: 24px 24px 0 0;
-  animation: more-up .24s cubic-bezier(.22, 1, .36, 1);
+.sd-head { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 4px 10px; }
+.sd-title { font-size: 15px; font-weight: 800; color: var(--eo-ink); letter-spacing: .02em; }
+.sd-search {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px;
+  margin: 0 0 6px; padding: 0 12px; border-radius: 12px;
+  background: var(--eo-glass); border: 1px solid var(--eo-glass-border);
+  color: var(--eo-ink-soft); font-size: 14px; font-weight: 600; text-align: left;
 }
-@keyframes more-up { from { transform: translateY(28px); opacity: .5 } to { transform: none; opacity: 1 } }
-.more-head {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 4px 2px 12px; font-size: 15px; font-weight: 800; color: var(--eo-ink);
-}
-.more-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-.more-cell {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
-  min-width: 0; padding: 14px 6px; border-radius: 16px; text-align: center;
-  font-size: 12px; font-weight: 600; color: var(--eo-ink-soft);
-  background: rgba(255, 255, 255, .55); border: 1px solid var(--eo-glass-border);
-}
-[data-theme='dark'] .more-cell { background: rgba(255, 255, 255, .06); }
-.more-cell span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.more-cell.active { color: var(--eo-primary-deep); border-color: var(--eo-primary); }
-.more-cell__ico {
+/* 左上角导航按钮（竖屏，非画布页） */
+.nav-fab {
+  position: fixed; left: 12px; top: calc(env(safe-area-inset-top, 0px) + 10px); z-index: 56;
+  width: 40px; height: 40px; border-radius: 13px;
   display: flex; align-items: center; justify-content: center;
-  width: 44px; height: 44px; border-radius: 14px;
-  background: var(--eo-primary); color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35);
+  background: var(--eo-chrome); backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid var(--eo-glass-border);
+  color: var(--eo-ink); box-shadow: 0 10px 24px -16px rgba(44, 44, 44, .38);
 }
-.more-cell.active .more-cell__ico { opacity: .92; }
-.more-install {
+.nav-fab:active { transform: scale(.94); }
+.sd-scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.sd-section {
+  padding: 12px 12px 6px; font-size: 11px; font-weight: 700;
+  letter-spacing: .08em; color: var(--eo-ink-faint); text-transform: uppercase;
+}
+.sd-item {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px;
+  padding: 0 12px; border-radius: 12px; font-size: 14px; color: var(--eo-ink);
+  background: transparent; text-align: left;
+}
+.sd-item.active { background: var(--eo-chip); font-weight: 700; }
+.sd-item:active { background: var(--eo-chip); }
+.sd-install {
   display: flex; align-items: center; justify-content: center; gap: 8px;
-  width: 100%; margin-bottom: 10px; padding: 11px 12px; border-radius: 14px;
+  width: 100%; margin: 12px 0 4px; padding: 11px 12px; border-radius: 14px;
   background: var(--eo-primary); color: #fff; font-size: 13px; font-weight: 700;
 }
-
-.side-drawer-mask { position: fixed; inset: 0; z-index: 80; background: rgba(44,44,44,.24); display: flex; }
-.side-drawer { width: min(82vw, 300px); height: 100%; border-radius: 0 20px 20px 0; padding: 18px 14px calc(18px + env(safe-area-inset-bottom)); overflow: auto; }
-.sd-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
-.sd-title { font-size: 15px; font-weight: 600; color: var(--eo-ink); }
-.sd-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border-radius: 12px; font-size: 14px; color: var(--eo-ink); background: transparent; text-align: left; }
-.sd-item:hover, .sd-item.active { background: var(--eo-chip); }
-.sd-hint { margin-top: 18px; font-size: 11px; color: var(--eo-ink-soft); text-align: center; }
-@media (max-width: 899px) and (orientation: portrait) {
-  .quick-fab { right: 84px !important; bottom: calc(env(safe-area-inset-bottom, 0px) + 92px) !important; }
+.sd-user {
+  flex: none; display: flex; align-items: center; gap: 11px; width: 100%;
+  margin-top: 8px; padding: 9px 10px; border-radius: 14px; text-align: left;
+  background: rgba(44, 44, 44, .10); color: var(--eo-ink);
+}
+.sd-user__avatar {
+  width: 36px; height: 36px; border-radius: 12px; flex: none; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--eo-primary); color: #fff;
+}
+.sd-user__letter { font-size: 15px; font-weight: 800; line-height: 1; }
+.sd-user__name { flex: 1; min-width: 0; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-hint { flex: none; margin-top: 8px; font-size: 11px; color: var(--eo-ink-soft); text-align: center; }
+/* 竖屏：新增 FAB 抬到底部图标栏之上，靠右，不再与 AI 球并排遮挡内容 */
+@media (max-width: 899px) {
+  .quick-fab { right: 16px !important; bottom: calc(env(safe-area-inset-bottom, 0px) + 76px) !important; }
 }
 </style>
 
@@ -674,4 +664,7 @@ html.eo-desktop { --eo-titlebar-h: 34px; }
 html.eo-desktop .sidebar { top: var(--eo-titlebar-h); }
 html.eo-desktop .route-wrap { top: var(--eo-titlebar-h); }
 html.eo-desktop .offline-bar { top: calc(8px + var(--eo-titlebar-h)); }
+/* 画布与音乐页为 position:fixed 全屏壳，需单独叠加标题栏高度，否则顶栏与系统标题栏重叠 */
+html.eo-desktop .home-shell { top: calc(env(safe-area-inset-top, 0px) + var(--eo-titlebar-h, 0px)); }
+html.eo-desktop .music-page { top: calc(env(safe-area-inset-top, 0px) + var(--eo-titlebar-h, 0px)); }
 </style>
