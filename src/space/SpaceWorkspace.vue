@@ -795,7 +795,11 @@ function arrangeTwoColumns(spaceId) {
   cards.sort((a, b) => (a.y - b.y) || (a.x - b.x))
   cards.forEach((c) => {
     const col = colH[0] <= colH[1] ? 0 : 1
-    c.x = Math.round(colX[col] + Math.max(0, (colW - c.w) / 2))
+    // 自动调整卡片大小：统一列宽，等比缩放高度（限制在 200~480 防极端）
+    const scale = Math.min(1.25, Math.max(0.55, colW / c.w))
+    c.w = colW
+    c.h = Math.round(Math.max(200, Math.min(480, c.h * scale)))
+    c.x = Math.round(colX[col])
     c.y = colH[col]
     colH[col] += c.h + gap
   })
