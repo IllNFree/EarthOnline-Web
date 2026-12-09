@@ -3,7 +3,6 @@
 // 空间 (Space) → 画布 (Canvas) → 节点 / 绘画元素
 // 这一层只做编排：数据引擎、画布舞台、面板与空间导航；不直接绘制任何像素。
 import { reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, ref, watch, watchEffect, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import SpaceCanvas from './components/SpaceCanvas.vue'
 import BookshelfFull from '../components/template/BookshelfFull.vue'
@@ -245,7 +244,6 @@ let unsubWs = null
 // 切到别的页面时立刻收起彩蛋并清定时器（Teleport 叠层否则会盖在其他页面上）
 onDeactivated(() => {
   clearVoidEggTimers(); voidEggOpen.value = false; tabsOpen.value = false
-  pagesOpen.value = false
   gestureHint.value = false; clearTimeout(gestureHintTimer); clearImmersive()
 })
 onUnmounted(() => {
@@ -377,38 +375,7 @@ function treeGoUp() {
 // 竖屏顶栏导航按钮：通知 App 打开全局左抽屉
 function openAppNav() { window.dispatchEvent(new CustomEvent('eo-open-nav')) }
 
-// ---------- 竖屏画布底栏 / 沉浸模式 / 新手手势提示 ----------
-// 底栏右侧箭头：上滑或点击展开常用页面
-const router = useRouter()
-const pagesOpen = ref(false)
-const commonPages = [
-  { name: 'home', label: '画布', icon: 'layout', to: '/' },
-  { name: 'work', label: '任务·笔记', icon: 'tasks', to: '/work' },
-  { name: 'life', label: '生活', icon: 'backpack', to: '/life' },
-  { name: 'ledger', label: '记账', icon: 'wallet', to: '/ledger' }
-]
-let navPress = null
-let navSwiped = false
-function onNavPointerDown(e) { navPress = { x: e.clientX, y: e.clientY } }
-function onNavPointerUp(e) {
-  if (!navPress) return
-  const dy = navPress.y - e.clientY
-  const dx = Math.abs(e.clientX - navPress.x)
-  navPress = null
-  if (dy > 16 && dx < 40) {
-    navSwiped = true
-    pagesOpen.value = true
-    setTimeout(() => { navSwiped = false }, 500)
-  }
-}
-function togglePages() {
-  if (navSwiped) { navSwiped = false; return }
-  pagesOpen.value = !pagesOpen.value
-}
-function goPage(p) {
-  pagesOpen.value = false
-  if (router.currentRoute.value.path !== p.to) router.push(p.to)
-}
+// ---------- 竖屏画布沉浸模式 / 新手手势提示 ----------
 // 底栏「+」：复用 HomeView 注册的快捷新建（在视口中心落一张便利贴）
 function quickAddCanvas() {
   if (typeof appStore.runQuickAdd === 'function') appStore.runQuickAdd()
@@ -1453,7 +1420,7 @@ const shortHelp = [
     </div>
 
     <!-- 竖屏：右下竖向浮层，缩放与新增合并为同一组 -->
-    <div v-if="isNarrow && dedicatedMode === 'canvas' && !treeMode && !pagesOpen" class="canvas-fab-stack">
+    <div v-if="isNarrow && dedicatedMode === 'canvas' && !treeMode" class="canvas-fab-stack">
       <div class="zoom-pill">
         <button class="zoom-btn" title="缩小" @click="canvasRef && canvasRef.zoomBy(1 / 1.2)"><Icon name="minus" :size="14" /></button>
         <button class="zoom-value" title="重置为 100%" @click="canvasRef && canvasRef.resetView()">{{ Math.round(ws.space.camera.s * 100) }}%</button>
@@ -1478,18 +1445,6 @@ const shortHelp = [
         <Icon name="more" :size="20" /><span>更多</span>
       </button>
       <span class="mdt-sep"></span>
-      <button class="mdt-nav" :class="{ on: pagesOpen }" title="常用页面：上滑或点击展开"
-        @click="togglePages" @pointerdown="onNavPointerDown" @pointerup="onNavPointerUp">
-        <Icon name="arrowup" :size="14" />
-      </button>
-    </div>
-
-    <!-- 常用页面面板：从底栏上方向上展开 -->
-    <div v-if="pagesOpen" class="page-sheet-scrim" @pointerdown="pagesOpen = false"></div>
-    <div v-if="pagesOpen" class="page-sheet" role="menu" aria-label="常用页面">
-      <button v-for="p in commonPages" :key="p.name" class="ps-item" @click="goPage(p)">
-        <Icon :name="p.icon" :size="20" /><span>{{ p.label }}</span>
-      </button>
     </div>
 
     <!-- 新手手势提示：首次进入画布出现一次 -->
@@ -1855,35 +1810,6 @@ const shortHelp = [
 .mdt-btn:active { transform: scale(.94); }
 .mdt-btn.on { color: #FFFFFF; background: var(--eo-primary); }
 .mdt-sep { width: 24px; height: 1px; margin: 3px 0; background: var(--sp-line); }
-.mdt-nav {
-  width: 46px; height: 30px; display: flex; align-items: center; justify-content: center;
-  border-radius: 999px; color: var(--sp-ink-2);
-  transition: background .15s ease;
-}
-.mdt-nav svg { transition: transform .2s ease; }
-.mdt-nav.on { background: var(--sp-fill); }
-.mdt-nav.on svg { transform: rotate(180deg); }
-
-/* 常用页面：底栏上方的四宫格 */
-.page-sheet-scrim { position: absolute; inset: 0; z-index: 27; }
-.page-sheet {
-  position: absolute; right: 76px; bottom: 20px; z-index: 28;
-  width: min(330px, calc(100% - 90px)); padding: 12px;
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
-  background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 18px;
-  box-shadow: 0 24px 54px -28px rgba(0,0,0,.42);
-  animation: sheetIn .2s cubic-bezier(.2,.85,.24,1) both;
-}
-@keyframes sheetIn {
-  from { opacity: 0; transform: translateY(8px) scale(.98); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.ps-item {
-  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px;
-  border-radius: 12px; font-size: 10.5px; font-weight: 600; color: var(--sp-ink-2);
-}
-.ps-item:active { transform: scale(.95); }
-.ps-item:hover { background: var(--sp-fill); color: var(--sp-ink); }
 
 /* 新手手势提示 */
 .gesture-hint {
