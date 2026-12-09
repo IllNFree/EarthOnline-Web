@@ -291,7 +291,7 @@ const dedicatedMode = computed(() => {
   return (m === 'bookshelf' || m === 'media' || m === 'travel') ? m : 'canvas'
 })
 
-// ---------- 竖屏：默认「空间列表」视图，可一键切回无限画布 ----------
+// ---------- 竖屏：默认「无限画布」视图，可一键切到列表 ----------
 const narrowMq = window.matchMedia('(max-width: 899px)')
 const isNarrow = ref(narrowMq.matches)
 function onNarrowChange(e) { isNarrow.value = e.matches }
@@ -299,7 +299,7 @@ onMounted(() => narrowMq.addEventListener('change', onNarrowChange))
 onUnmounted(() => narrowMq.removeEventListener('change', onNarrowChange))
 const BROWSE_KEY = 'eo_space_browse'
 const browseMode = ref((() => {
-  try { return localStorage.getItem(BROWSE_KEY) === 'canvas' ? 'canvas' : 'tree' } catch (e) { return 'tree' }
+  try { return localStorage.getItem(BROWSE_KEY) === 'tree' ? 'tree' : 'canvas' } catch (e) { return 'canvas' }
 })())
 const mobileTools = ref(false)
 function setBrowse(mode, opts = {}) {
@@ -1838,10 +1838,10 @@ const shortHelp = [
 }
 .canvas-fab-add:active { transform: scale(.92); }
 
-/* 竖屏：底部浮动工具条（画布页唯一 dock） */
+/* 竖屏：左侧浮动工具条（画布页唯一 dock） */
 .mobile-dock-tools {
-  position: absolute; left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 26;
-  display: flex; align-items: center; gap: 2px; padding: 5px 6px;
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 26;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px;
   background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 999px;
   box-shadow: 0 18px 44px -26px rgba(0,0,0,.4), 0 2px 8px rgba(0,0,0,.04);
   backdrop-filter: blur(12px);
@@ -1854,9 +1854,9 @@ const shortHelp = [
 }
 .mdt-btn:active { transform: scale(.94); }
 .mdt-btn.on { color: #FFFFFF; background: var(--eo-primary); }
-.mdt-sep { width: 1px; height: 24px; margin: 0 3px; background: var(--sp-line); }
+.mdt-sep { width: 24px; height: 1px; margin: 3px 0; background: var(--sp-line); }
 .mdt-nav {
-  width: 30px; height: 46px; display: flex; align-items: center; justify-content: center;
+  width: 46px; height: 30px; display: flex; align-items: center; justify-content: center;
   border-radius: 999px; color: var(--sp-ink-2);
   transition: background .15s ease;
 }
@@ -1867,16 +1867,16 @@ const shortHelp = [
 /* 常用页面：底栏上方的四宫格 */
 .page-sheet-scrim { position: absolute; inset: 0; z-index: 27; }
 .page-sheet {
-  position: absolute; left: 50%; transform: translateX(-50%); bottom: 78px; z-index: 28;
-  width: min(330px, calc(100% - 24px)); padding: 12px;
+  position: absolute; left: 76px; bottom: 20px; z-index: 28;
+  width: min(330px, calc(100% - 90px)); padding: 12px;
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
   background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 18px;
   box-shadow: 0 24px 54px -28px rgba(0,0,0,.42);
   animation: sheetIn .2s cubic-bezier(.2,.85,.24,1) both;
 }
 @keyframes sheetIn {
-  from { opacity: 0; transform: translate(-50%, 8px) scale(.98); }
-  to { opacity: 1; transform: translate(-50%, 0); }
+  from { opacity: 0; transform: translateY(8px) scale(.98); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .ps-item {
   display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px;
@@ -1909,7 +1909,7 @@ const shortHelp = [
 }
 .space-app.is-gesturing .topbar { opacity: 0; pointer-events: none; transform: translateY(-8px); }
 .space-app.is-gesturing .mobile-tools,
-.space-app.is-gesturing .mobile-dock-tools { opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(10px); }
+.space-app.is-gesturing .mobile-dock-tools { opacity: 0; pointer-events: none; transform: translateY(10px); }
 .space-app.is-gesturing .canvas-fab-stack { opacity: 0; pointer-events: none; transform: translateY(10px); }
 /* 多选操作条：底部居中，避开左下缩放与右下小地图 */
 .selbar {

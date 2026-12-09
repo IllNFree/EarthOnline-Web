@@ -447,8 +447,8 @@ onUnmounted(() => {
     </div>
   </transition>
 
-  <!-- 手机 PWA：底部悬浮胶囊 dock（竖屏常用入口；画布页由画布自带工具条承担，避免两条 dock 叠加） -->
-  <nav v-if="!isDesktop && route.name !== 'music' && route.name !== 'home'" class="bottomnav" aria-label="主导航">
+  <!-- 手机 PWA：底部悬浮胶囊 dock（常驻导航） -->
+  <nav v-if="!isDesktop && route.name !== 'music'" class="bottomnav" aria-label="主导航">
     <motion.button v-for="n in navItems" :key="n.name" class="rail-btn"
       :class="{ active: route.name === n.name }"
       :while-press="{ scale: 0.88 }" :transition="{ type: 'spring', stiffness: 420, damping: 22 }"
@@ -458,8 +458,8 @@ onUnmounted(() => {
     </motion.button>
   </nav>
 
-  <!-- 竖屏左上角导航入口（画布页由 SpaceWorkspace 顶栏内渲染，避免与顶栏重叠） -->
-  <button v-if="!isDesktop && route.name !== 'music' && route.name !== 'home'" class="nav-fab" aria-label="导航" title="导航" @click="openNavDrawer">
+  <!-- 竖屏左上角导航入口 -->
+  <button v-if="!isDesktop && route.name !== 'music'" class="nav-fab" aria-label="导航" title="导航" @click="openNavDrawer">
     <Icon name="waterfall" :size="20" />
   </button>
 

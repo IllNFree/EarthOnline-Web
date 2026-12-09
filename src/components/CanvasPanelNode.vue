@@ -519,6 +519,11 @@ const wxAqiLabel = computed(() => {
   const lv = v <= 50 ? '优' : v <= 100 ? '良' : v <= 150 ? '轻度' : v <= 200 ? '中度' : v <= 300 ? '重度' : '严重'
   return v + ' · ' + lv
 })
+const wxAqiLevel = computed(() => {
+  if (wx.aqi === null) return '--'
+  const v = Number(wx.aqi)
+  return v <= 50 ? '优' : v <= 100 ? '良' : v <= 150 ? '轻度' : v <= 200 ? '中度' : v <= 300 ? '重度' : '严重'
+})
 const wxStamp = computed(() => {
   if (!wx.at) return ''
   const d = new Date(wx.at)
@@ -1769,67 +1774,96 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         </div>
       </GlassBottomSheet>
 
-      <!-- 天气详情（点击天气卡打开） -->
-      <GlassBottomSheet :show="wxSheet.open" title="天气详情" drawer @close="wxSheet.open = false">
-        <div v-if="wx.state === 'ok'" class="wxsheet">
-          <div class="wxs-top">
-            <div class="wxs-city">{{ wx.city }}<span class="wxs-mode">{{ manualCity ? '手动' : '自动定位' }}</span></div>
-            <button class="wxs-city-btn" @click="citySearch.open = !citySearch.open; citySearch.err = ''">
-              {{ citySearch.open ? '收起' : '切换城市' }}
-            </button>
-          </div>
-          <!-- 3.0 手动城市：Open-Meteo geocoding 搜索，选中后持久化（优先级 手动 > 定位 > 缓存 > 北京） -->
-          <div v-if="citySearch.open" class="wxs-city-panel">
-            <div class="wxs-city-input">
-              <input v-model="citySearch.q" placeholder="搜索城市，如 杭州 / Tokyo" @keydown.enter.prevent="searchCity" />
-              <button class="mini-btn" :disabled="citySearch.loading" @click="searchCity">{{ citySearch.loading ? '搜索中…' : '搜索' }}</button>
-            </div>
-            <div v-if="citySearch.err" class="wxs-city-err">{{ citySearch.err }}</div>
-            <button v-for="c in citySearch.results" :key="c.name + c.lat" class="wxs-city-row" @click="pickCity(c)">
-              <b>{{ c.name }}</b><span>{{ [c.admin, c.country].filter(Boolean).join(' · ') }}</span>
-            </button>
-            <button v-if="manualCity" class="wxs-city-row is-auto" @click="useAutoCity"><b>改回自动定位</b><span>使用当前位置的天气</span></button>
-          </div>
-          <div class="wxs-sub">{{ wxDesc(wx.code) }} · 数据时间 {{ wxStamp }}（{{ wxFetched }}）</div>
-          <div class="wxs-hero">
-            <span class="wxs-temp">{{ wx.temp === null ? '--' : wx.temp }}<i>°</i></span>
-            <div class="wxs-meta">
-              <span>体感 {{ wx.apparent === null ? '--' : wx.apparent }}°</span>
-              <span>{{ windDirName }} {{ windLevel }} 级</span>
-            </div>
-          </div>
-          <div class="wxs-tip">{{ wxTip }}</div>
-          <div class="wxs-metrics">
-            <span><i>温度</i><b>{{ wx.days[0] ? wx.days[0].lo : '--' }}°~{{ wx.days[0] ? wx.days[0].hi : '--' }}°</b></span>
-            <span><i>湿度</i><b>{{ wx.humidity === null ? '--' : wx.humidity }}%</b></span>
-            <span><i>空气质量</i><b>{{ wxAqiLabel }}</b></span>
-            <span><i>气压</i><b>{{ wx.pressure === null ? '--' : wx.pressure }} hPa</b></span>
-            <span><i>降水</i><b>{{ wx.precip === null ? '--' : wx.precip }} mm</b></span>
-            <span><i>日出</i><b>{{ wx.sunrise || '--' }}</b></span>
-            <span><i>日落</i><b>{{ wx.sunset || '--' }}</b></span>
-          </div>
-          <div class="wxs-sec">
-            <div class="wxs-sec-l">天气状况</div>
-            <div class="wxs-hours">
-              <div v-for="(h, i) in wx.hourly" :key="i" class="wxs-h">
-                <span>{{ h.h }}</span>
-                <svg class="wxs-h-ico" aria-hidden="true"><use :href="wxIconId(h.code)" /></svg>
-                <b>{{ h.temp }}°</b>
+      <!-- 天气详情（双击天气卡打开）：毛玻璃悬浮面板 -->
+      <Teleport to="body">
+        <div v-if="wxSheet.open" class="wxs-overlay" @click.self="wxSheet.open = false">
+          <div class="wxs-glass">
+            <!-- 顶栏：城市·天气·时间 | 搜索框 | 全屏+关闭 -->
+            <div class="wxs-topbar">
+              <span class="wxs-loc">{{ wx.city }} · {{ wxDesc(wx.code) }} · 发布于 {{ wxStamp }}</span>
+              <div class="wxs-search-inline">
+                <input v-model="citySearch.q" placeholder="输入城市、乡镇" @keydown.enter.prevent="searchCity" />
+                <button class="wxs-sbtn" @click="searchCity"><Icon name="search" :size="13" /></button>
+                <button class="wxs-sbtn" @click="citySearch.open = !citySearch.open; citySearch.err = ''"><Icon name="list" :size="13" /></button>
+              </div>
+              <div class="wxs-controls">
+                <button class="wxs-ctrl" title="全屏"><Icon name="frame" :size="13" /></button>
+                <button class="wxs-ctrl" @click="wxSheet.open = false" title="关闭"><Icon name="close" :size="14" /></button>
               </div>
             </div>
-            <svg class="wxs-line" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline :points="wxHourLine" /></svg>
-          </div>
-          <div class="wxs-sec">
-            <div class="wxs-sec-l">7 日天气预报</div>
-            <div v-for="d in wx.days" :key="d.k" class="wxs-day">
-              <span class="wxs-day-k">{{ d.k }} <i>{{ d.date }}</i></span>
-              <svg class="wxs-day-ico" aria-hidden="true"><use :href="wxIconId(d.code)" /></svg>
-              <span class="wxs-day-d">{{ wxDesc(d.code) }}</span>
-              <span class="wxs-day-t">{{ d.hi }}° <i>/ {{ d.lo }}°</i></span>
+
+            <!-- 城市搜索结果 -->
+            <div v-if="citySearch.open" class="wxs-city-results">
+              <button v-for="c in citySearch.results" :key="c.name + c.lat" class="wxs-city-row" @click="pickCity(c)">
+                <b>{{ c.name }}</b><span>{{ [c.admin, c.country].filter(Boolean).join(' · ') }}</span>
+              </button>
+              <button v-if="manualCity" class="wxs-city-row is-auto" @click="useAutoCity"><b>改回自动定位</b></button>
             </div>
+
+            <!-- 大温度 -->
+            <div class="wxs-hero">
+              <span class="wxs-big-temp">{{ wx.temp === null ? '--' : wx.temp }}<i>°</i></span>
+              <div class="wxs-meta">
+                <span class="wxs-aqi"><Icon name="leaf" :size="16" /> {{ wxAqiLevel }}/{{ wx.aqi ?? '--' }}</span>
+                <span class="wxs-desc"><svg class="wxs-ico" aria-hidden="true"><use :href="wxIconId(wx.code)" /></svg> {{ wxDesc(wx.code) }} {{ windDirName }} {{ windLevel }} 级</span>
+              </div>
+            </div>
+
+            <!-- 健康提示 -->
+            <div v-if="wxTip" class="wxs-tip">{{ wxTip }}</div>
+
+            <!-- 指标行 -->
+            <div class="wxs-metrics">
+              <span>温度 {{ wx.days[0] ? wx.days[0].lo : '--' }}~{{ wx.days[0] ? wx.days[0].hi : '--' }}°</span>
+              <span>湿度 {{ wx.humidity === null ? '--' : wx.humidity }}%</span>
+              <span>气压 {{ wx.pressure === null ? '--' : wx.pressure }}hPa</span>
+              <span>降水 {{ wx.precip === null ? '--' : wx.precip }}mm</span>
+              <span>日出 {{ wx.sunrise || '--' }}</span>
+              <span>日落 {{ wx.sunset || '--' }}</span>
+            </div>
+
+            <!-- 逐小时天气 -->
+            <div class="wxs-card">
+              <div class="wxs-card-head">
+                <span class="wxs-card-title"><Icon name="clock" :size="12" /> 天气状况</span>
+                <div class="wxs-tabs">
+                  <button class="wxs-tab on">天气</button>
+                  <button class="wxs-tab">降水</button>
+                  <button class="wxs-tab">风力</button>
+                </div>
+              </div>
+              <div class="wxs-hours-wrap">
+                <div class="wxs-hours">
+                  <div v-for="(h, i) in wx.hourly" :key="i" class="wxs-h">
+                    <span class="wxs-h-h">{{ h.h }}</span>
+                    <svg class="wxs-h-ico" aria-hidden="true"><use :href="wxIconId(h.code)" /></svg>
+                    <span class="wxs-h-t">{{ h.temp }}°</span>
+                  </div>
+                </div>
+                <svg class="wxs-line" viewBox="0 0 100 40" preserveAspectRatio="none"><polyline :points="wxHourLine" /></svg>
+              </div>
+            </div>
+
+            <!-- 7日预报 -->
+            <div class="wxs-card">
+              <div class="wxs-card-head">
+                <span class="wxs-card-title"><Icon name="calendar" :size="12" /> 7日天气预报</span>
+              </div>
+              <div class="wxs-days">
+                <div v-for="(d, i) in wx.days" :key="d.k" class="wxs-day" :class="{ on: i === 0 }">
+                  <span class="wxs-day-k">{{ d.k }}</span>
+                  <span class="wxs-day-date">{{ d.date }}</span>
+                  <svg class="wxs-day-ico" aria-hidden="true"><use :href="wxIconId(d.code)" /></svg>
+                  <span class="wxs-day-d">{{ wxDesc(d.code) }}</span>
+                  <span class="wxs-day-t">{{ d.hi }}°</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="wxs-foot">{{ wxFetched }}</div>
           </div>
         </div>
-      </GlassBottomSheet>
+      </Teleport>
     </Teleport>
     <!-- 拖拽改期：跟随指针的轻量幽灵标签（teleport 到 body，避免受画布缩放变换影响） -->
     <Teleport to="body">
@@ -2852,47 +2886,107 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .lsheet-pick-foot { display: flex; gap: 6px; padding-top: 4px; border-top: 1px solid rgba(44,44,44,.08); }
 
 /* ---- 天气详情浮层 ---- */
-.wxsheet { display: flex; flex-direction: column; gap: 12px; color: #2C2C2C; }
-.wxs-top { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 2px; }
-.wxs-city { font-size: 17px; font-weight: 800; }
-.wxs-mode { font-size: 10px; font-weight: 600; opacity: .6; margin-left: 6px; padding: 1px 6px; border-radius: 99px; border: 1px solid rgba(44,44,44,.18); vertical-align: 2px; }
-.wxs-city-btn { flex: none; font-size: 12px; padding: 4px 10px; border-radius: 9px; border: 1px solid rgba(44,44,44,.16); background: rgba(255,255,255,.7); color: #2C2C2C; cursor: pointer; }
-.wxs-city-panel { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 12px; background: rgba(255,255,255,.66); border: 1px solid rgba(44,44,44,.08); }
-.wxs-city-input { display: flex; gap: 6px; }
-.wxs-city-input input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 9px; border: 1px solid rgba(44,44,44,.14); background: #fff; font-size: 12px; color: #2C2C2C; }
-.wxs-city-input .mini-btn { flex: none; height: 30px; padding: 0 10px; border-radius: 9px; border: 0; background: #2C2C2C; color: #fff; font-size: 12px; cursor: pointer; }
-.wxs-city-input .mini-btn:disabled { opacity: .55; }
-.wxs-city-err { font-size: 11px; color: #C4553B; }
-.wxs-city-row { display: flex; align-items: baseline; gap: 8px; padding: 7px 8px; border-radius: 9px; border: 0; background: transparent; text-align: left; cursor: pointer; }
-.wxs-city-row:hover { background: rgba(44,44,44,.06); }
-.wxs-city-row b { font-size: 13px; font-weight: 700; color: #2C2C2C; }
-.wxs-city-row span { font-size: 11px; opacity: .55; }
-.wxs-city-row.is-auto { border-top: 1px solid rgba(44,44,44,.08); border-radius: 0 0 9px 9px; }
-.wxs-sub { font-size: 12px; opacity: .55; }
-.wxs-hero { display: flex; align-items: flex-end; gap: 12px; }
-.wxs-temp { font-size: 58px; font-weight: 700; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
-.wxs-temp i { font-style: normal; font-size: .45em; opacity: .55; }
-.wxs-meta { display: flex; flex-direction: column; gap: 3px; padding-bottom: 6px; font-size: 12px; opacity: .6; }
-.wxs-tip { font-size: 12px; opacity: .62; }
-.wxs-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.wxs-metrics span { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 10px; background: rgba(44, 44, 44, .05); }
-.wxs-metrics i { font-style: normal; font-size: 11px; opacity: .5; }
-.wxs-metrics b { font-size: 13px; }
-.wxs-sec { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; border-top: 1px solid rgba(44, 44, 44, .08); }
-.wxs-sec-l { font-size: 12px; font-weight: 800; opacity: .7; }
-.wxs-hours { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 2px; }
-.wxs-h { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; opacity: .82; min-width: 0; }
-.wxs-h-ico { width: 20px; height: 20px; }
-.wxs-h b { font-size: 11px; }
-.wxs-line { width: 100%; height: 34px; }
-.wxs-line polyline { fill: none; stroke: #6E8FB0; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
-.wxs-day { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid rgba(44, 44, 44, .06); font-size: 13px; }
-.wxs-day-k { flex: none; width: 92px; }
-.wxs-day-k i { font-style: normal; margin-left: 4px; font-size: 11px; opacity: .5; }
-.wxs-day-ico { flex: none; width: 22px; height: 22px; }
-.wxs-day-d { flex: 1; min-width: 0; font-size: 12px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wxs-day-t { font-weight: 800; white-space: nowrap; }
-.wxs-day-t i { font-style: normal; font-weight: 600; opacity: .5; }
+/* ===== 天气详情浮层：毛玻璃悬浮面板 ===== */
+.wxs-overlay {
+  position: fixed; inset: 0; z-index: 9000;
+  display: flex; align-items: center; justify-content: center;
+  background: transparent;
+}
+.wxs-glass {
+  width: min(440px, 92vw); max-height: 88vh; overflow-y: auto;
+  background: rgba(51, 65, 85, .82);
+  backdrop-filter: blur(24px) saturate(1.8);
+  -webkit-backdrop-filter: blur(24px) saturate(1.8);
+  border-radius: 24px;
+  box-shadow: 0 12px 48px rgba(0,0,0,.35);
+  padding: 24px;
+  color: #e2e8f0;
+  display: flex; flex-direction: column; gap: 16px;
+}
+/* 顶栏 */
+.wxs-topbar { display: flex; align-items: center; gap: 8px; }
+.wxs-loc { font-size: 14px; color: #e2e8f0; white-space: nowrap; }
+.wxs-search-inline { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.wxs-search-inline input {
+  flex: 1; padding: 0 12px; height: 36px; border: none;
+  border-radius: 12px; background: rgba(255,255,255,.15);
+  color: #e2e8f0; font-size: 13px; outline: none; min-width: 0;
+}
+.wxs-search-inline input::placeholder { color: rgba(255,255,255,.6); }
+.wxs-sbtn {
+  width: 28px; height: 28px; border: none; border-radius: 8px;
+  background: rgba(255,255,255,.1); color: #e2e8f0; cursor: pointer;
+  display: grid; place-items: center; flex: none;
+}
+.wxs-controls { display: flex; gap: 4px; flex: none; }
+.wxs-ctrl {
+  width: 28px; height: 28px; border: none; border-radius: 8px;
+  background: rgba(255,255,255,.1); color: #e2e8f0; cursor: pointer;
+  display: grid; place-items: center;
+}
+/* 城市搜索结果 */
+.wxs-city-results { display: flex; flex-direction: column; gap: 2px; }
+.wxs-city-row {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
+  border: none; background: none; text-align: left; cursor: pointer; border-radius: 8px;
+  color: #e2e8f0;
+}
+.wxs-city-row:hover { background: rgba(255,255,255,.06); }
+.wxs-city-row b { font-size: 14px; }
+.wxs-city-row span { font-size: 11px; color: rgba(255,255,255,.4); }
+/* 大温度 */
+.wxs-hero { display: flex; align-items: baseline; gap: 24px; }
+.wxs-big-temp { font-size: 72px; font-weight: 300; line-height: 1; color: #fff; }
+.wxs-big-temp i { font-size: 36px; font-weight: 300; }
+.wxs-meta { display: flex; flex-direction: column; gap: 8px; }
+.wxs-aqi { display: flex; align-items: center; gap: 6px; font-size: 16px; color: #fff; }
+.wxs-desc { display: flex; align-items: center; gap: 6px; font-size: 16px; color: #fff; }
+.wxs-ico { width: 18px; height: 18px; }
+/* 健康提示 */
+.wxs-tip { font-size: 14px; color: #cbd5e1; line-height: 1.5; }
+/* 指标行 */
+.wxs-metrics { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.wxs-metrics span { font-size: 14px; color: #e2e8f0; }
+/* 卡片区块 */
+.wxs-card {
+  background: rgba(255,255,255,.08);
+  border-radius: 16px; padding: 16px;
+}
+.wxs-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.wxs-card-title { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 500; color: #e2e8f0; }
+.wxs-tabs { display: flex; gap: 4px; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
+.wxs-tab {
+  width: 36px; height: 32px; border: none; border-radius: 8px;
+  background: none; color: rgba(255,255,255,.5); cursor: pointer;
+  display: grid; place-items: center;
+}
+.wxs-tab.on { background: rgba(255,255,255,.2); color: #fff; }
+/* 逐小时 */
+.wxs-hours-wrap { position: relative; }
+.wxs-hours { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 28px; }
+.wxs-hours::-webkit-scrollbar { height: 0; }
+.wxs-h { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 56px; }
+.wxs-h-h { font-size: 14px; font-weight: 500; color: #fff; }
+.wxs-h-ico { width: 22px; height: 22px; }
+.wxs-h-t { font-size: 14px; color: #fff; }
+.wxs-line { width: 100%; height: 28px; position: absolute; left: 0; bottom: 0; pointer-events: none; }
+.wxs-line polyline { fill: none; stroke: #fff; stroke-width: 2; }
+/* 7日预报 */
+.wxs-days { display: flex; gap: 0; overflow-x: auto; }
+.wxs-days::-webkit-scrollbar { height: 0; }
+.wxs-day {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  min-width: 60px; padding: 12px 8px; border-radius: 12px;
+  background: transparent;
+}
+.wxs-day.on { background: rgba(255,255,255,.12); }
+.wxs-day + .wxs-day { border-left: 1px solid rgba(255,255,255,.05); }
+.wxs-day-k { font-size: 15px; font-weight: 500; color: #fff; }
+.wxs-day-date { font-size: 13px; color: #e2e8f0; }
+.wxs-day-ico { width: 24px; height: 24px; }
+.wxs-day-d { font-size: 14px; color: #fff; }
+.wxs-day-t { font-size: 15px; font-weight: 500; color: #fff; }
+.wxs-foot { font-size: 12px; color: rgba(255,255,255,.3); text-align: right; }
 
 /* 3.0 拖拽改期：幽灵标签 + 日历落点高亮 */
 .drag-ghost {
