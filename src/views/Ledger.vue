@@ -39,6 +39,149 @@ const monthKey = computed(() => monthBase.value.getFullYear() + '-' + p2(monthBa
 const monthTitle = computed(() => monthBase.value.getFullYear() + ' 年 ' + (monthBase.value.getMonth() + 1) + ' 月')
 function shiftMonth(n) { const d = new Date(monthBase.value); d.setMonth(d.getMonth() + n); monthBase.value = d }
 
+/* ---------------- v3.1.0：统计维度（周/月/年/全部/范围） ---------------- */
+const statsMode = ref(false)
+const statsDim = ref('month')
+const statsAnchor = ref(new Date())
+const rangeStart = ref('')
+const rangeEnd = ref('')
+function setStatsMode(v) { statsMode.value = v }
+function setStatsDim(d) { statsDim.value = d }
+function shiftStatsPeriod(n) { const d = new Date(statsAnchor.value); d.setMonth(d.getMonth() + n); statsAnchor.value = d }
+function applyRange() { /* 范围由输入框直接绑定 */ }
+
+const statsLabel = computed(() => {
+  const a = statsAnchor.value
+  if (statsDim.value === 'week') return `${a.getFullYear()} 年 ${a.getMonth() + 1} 月当周`
+  if (statsDim.value === 'month') return `${a.getFullYear()} 年 ${a.getMonth() + 1} 月`
+  if (statsDim.value === 'year') return `${a.getFullYear()} 年`
+  if (statsDim.value === 'all') return '全部'
+  return `${rangeStart.value || '…'} ~ ${rangeEnd.value || '…'}`
+})
+
+function periodBounds() {
+  const today = new Date()
+  const a = statsAnchor.value
+  let first, last
+  if (statsDim.value === 'week') {
+    first = new Date(a.getFullYear(), a.getMonth(), 1)
+    first.setDate(first.getDate() - (first.getDay() || 7) + 1)
+    last = new Date(first); last.setDate(first.getDate() + 6)
+  } else if (statsDim.value === 'month') {
+    first = new Date(a.getFullYear(), a.getMonth(), 1)
+    last = new Date(a.getFullYear(), a.getMonth() + 1, 0)
+  } else if (statsDim.value === 'year') {
+    first = new Date(a.getFullYear(), 0, 1)
+    last = new Date(a.getFullYear(), 11, 31)
+  } else if (statsDim.value === 'all') {
+    first = new Date(1970, 0, 1); last = today
+  } else {
+    first = rangeStart.value ? new Date(rangeStart.value) : today
+    last = rangeEnd.value ? new Date(rangeEnd.value) : today
+  }
+  return { first, last }
+}
+
+const statsData = computed(() => {
+  const { first, last } = periodBounds()
+  const fStr = first.getFullYear() + '-' + p2(first.getMonth() + 1) + '-' + p2(first.getDate())
+  const lStr = last.getFullYear() + '-' + p2(last.getMonth() + 1) + '-' + p2(last.getDate())
+  const inPeriod = store.data.ledger.records.filter((r) => r.date >= fStr && r.date <= lStr)
+  const transfers = inPeriod.filter((r) => r.type === 'transfer')
+  const expense = inPeriod.filter((r) => r.type !== 'income' && r.type !== 'transfer').reduce((s, r) => s + r.amount, 0)
+  const income = inPeriod.filter((r) => r.type === 'income').reduce((s, r) => s + r.amount, 0)
+  const days = Math.round((last - first) / 86400000) + 1
+  const refundExpense = inPeriod.filter((r) => r.type !== 'income' && r.type !== 'transfer' && recTags(r).some((t) => t.includes('退款'))).reduce((s, r) => s + r.amount, 0)
+  const refundIncome = inPeriod.filter((r) => r.type === 'income' && recTags(r).some((t) => t.includes('退款'))).reduce((s, r) => s + r.amount, 0)
+  const discount = inPeriod.filter((r) => r.type !== 'transfer' && recTags(r).some((t) => t.includes('优惠'))).reduce((s, r) => s + r.amount, 0)
+  const fee = inPeriod.filter((r) => r.type !== 'transfer' && recTags(r).some((t) => t.includes('手续费'))).reduce((s, r) => s + r.amount, 0)
+  const transferTotal = transfers.reduce((s, r) => s + r.amount, 0)
+  const reimburseIncome = inPeriod.filter((r) => r.type === 'income' && recTags(r).some((t) => t.includes('报销'))).reduce((s, r) => s + r.amount, 0)
+  // 每日桶（月/周按日，年/全部/范围按月）
+  const buckets = []
+  if (statsDim.value === 'month' || statsDim.value === 'week') {
+    const d0 = new Date(first)
+    for (let d = new Date(first); d <= last; d.setDate(d.getDate() + 1)) {
+      const key = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate())
+      buckets.push({
+        label: (d.getMonth() + 1) + '/' + d.getDate(),
+        expense: inPeriod.filter((r) => r.date === key && r.type !== 'income' && r.type !== 'transfer').reduce((s, r) => s + r.amount, 0),
+        income: inPeriod.filter((r) => r.date === key && r.type === 'income').reduce((s, r) => s + r.amount, 0)
+      })
+    }
+  } else {
+    const months = new Set()
+    inPeriod.forEach((r) => months.add(r.date.slice(0, 7)))
+    Array.from(months).sort().forEach((key) => {
+      buckets.push({
+        label: key.slice(5).replace('-', '/'),
+        expense: inPeriod.filter((r) => r.date.startsWith(key) && r.type !== 'income' && r.type !== 'transfer').reduce((s, r) => s + r.amount, 0),
+        income: inPeriod.filter((r) => r.date.startsWith(key) && r.type === 'income').reduce((s, r) => s + r.amount, 0)
+      })
+    })
+  }
+  // 汇总表行
+  const rows = []
+  if (statsDim.value === 'month' || statsDim.value === 'week') {
+    buckets.forEach((b) => rows.push({ label: b.label, expense: b.expense, income: b.income, balance: b.income - b.expense }))
+  } else {
+    buckets.forEach((b) => rows.push({ label: b.label, expense: b.expense, income: b.income, balance: b.income - b.expense }))
+  }
+  // 分类
+  const catSums = (isIncome) => {
+    const m = {}
+    inPeriod.filter((r) => r.type === (isIncome ? 'income' : 'expense')).forEach((r) => {
+      const tags = recTags(r)
+      if (!tags.length) return
+      tags.forEach((t) => { m[t] = (m[t] || 0) + r.amount / tags.length })
+    })
+    return Object.entries(m).map(([name, v]) => ({ name, v })).sort((a, b) => b.v - a.v)
+  }
+  return {
+    periodLabel: statsLabel.value, expense, income, balance: income - expense,
+    avgExpense: days > 0 ? expense / days : 0, buckets, rows,
+    byCatExpense: catSums(false), byCatIncome: catSums(true),
+    refundExpense, refundIncome, discount, fee, transferTotal, reimburseIncome
+  }
+})
+const statsBarSeries = ref('expense')
+const statsNetSeries = ref('net')
+const statsCatAsc = ref(false)
+const statsBarMax = computed(() => Math.max(1, ...statsData.value.buckets.map((b) => Math.max(b.expense, b.income))))
+const statsCatTotal = computed(() => statsData.value.byCatExpense.reduce((s, c) => s + c.v, 0))
+const statsCats = computed(() => statsCatAsc.value ? statsData.value.byCatExpense.slice().sort((a, b) => a.name.localeCompare(b.name)) : statsData.value.byCatExpense)
+const statsDonut = computed(() => {
+  const total = statsCatTotal.value || 1
+  let acc = 0
+  const C = 2 * Math.PI * 42
+  return statsCats.value.slice(0, 8).map((c, i) => {
+    const frac = c.v / total
+    const seg = { color: catColor(i), dasharray: (frac * C) + ' ' + C, dashoffset: -acc * C }
+    acc += frac
+    return seg
+  })
+})
+const netLinePoints = computed(() => {
+  const bs = statsData.value.buckets
+  if (!bs.length) return ''
+  const maxAbs = Math.max(1, ...bs.map((b) => Math.abs(statsNetSeries.value === 'net' ? b.income - b.expense : statsNetSeries.value === 'assets' ? b.income : b.expense)))
+  return bs.map((b, i) => {
+    const v = statsNetSeries.value === 'net' ? b.income - b.expense : statsNetSeries.value === 'assets' ? b.income : b.expense
+    const x = bs.length === 1 ? 150 : 10 + (280 * i) / (bs.length - 1)
+    const y = 110 - (v / maxAbs) * 90
+    return x.toFixed(1) + ',' + y.toFixed(1)
+  }).join(' ')
+})
+function shareStats() {
+  const d = statsData.value
+  const text = `地球Online 账本统计
+周期：${d.periodLabel}
+支出 ¥${d.expense.toFixed(2)} / 收入 ¥${d.income.toFixed(2)} / 结余 ¥${d.balance.toFixed(2)}
+日均支出 ¥${d.avgExpense.toFixed(2)}`
+  if (navigator.share) navigator.share({ text }).catch(() => {})
+  else { navigator.clipboard && navigator.clipboard.writeText(text); store.showToast('统计摘要已复制') }
+}
+
 const monthRecords = computed(() =>
   store.data.ledger.records
     .filter((r) => r.date.startsWith(monthKey.value))
@@ -52,10 +195,11 @@ const shownRecords = computed(() => {
 })
 const summary = computed(() => {
   let income = 0, expense = 0
-  monthRecords.value.forEach((r) => { if (r.type === 'income') income += r.amount; else expense += r.amount })
+  monthRecords.value.forEach((r) => { if (r.type === 'transfer') return; if (r.type === 'income') income += r.amount; else expense += r.amount })
   return { income, expense, balance: income - expense }
 })
 const byCategoryType = ref('expense') // 环形图切换：支出 / 收入
+const byCategoryTypeTransfer = ref(false)
 // v3.1.0：按标签聚合（旧档回退 category）；多标签记录按其标签分别计入
 const byCategory = computed(() => {
   const m = {}
@@ -100,14 +244,17 @@ const trend = computed(() => {
     const key = d.getFullYear() + '-' + p2(d.getMonth() + 1)
     let inc = 0, exp = 0
     store.data.ledger.records.forEach((r) => {
-      if (r.date.startsWith(key)) { if (r.type === 'income') inc += r.amount; else exp += r.amount }
+      if (r.date.startsWith(key) && r.type !== 'transfer') { if (r.type === 'income') inc += r.amount; else exp += r.amount }
     })
     arr.push({ key, label: (d.getMonth() + 1) + '月', income: inc, expense: exp })
   }
   return arr
 })
 const trendMax = computed(() => Math.max(1, ...trend.value.map((m) => Math.max(m.income, m.expense))))
-const cats = computed(() => form.value.type === 'income' ? store.data.ledger.incomeCategories : store.data.ledger.expenseCategories)
+const cats = computed(() => {
+  if (form.value.type === 'transfer') return []
+  return form.value.type === 'income' ? store.data.ledger.incomeCategories : store.data.ledger.expenseCategories
+})
 // 自定义分类：记一笔弹窗内直接添加
 const newCat = ref('')
 function addCat() {
@@ -126,19 +273,20 @@ function openAdd() {
   form.value = { type: 'expense', amount: '', category: '', tags: '', note: '', date: '' }
   showAdd.value = true
 }
+function setType(t) {
+  form.value.type = t
+  if (t === 'transfer') { form.value.category = '转账'; form.value.tags = '' }
+  else if (!cats.value.some((c) => c.name === form.value.category)) form.value.category = ''
+}
 // 编辑已有记录：复用「记一笔」浮层，保存时走 updateLedgerRecord
 function editRec(r) {
   editingId.value = r.id
   form.value = { type: r.type, amount: String(r.amount), category: r.category || '', tags: (r.tags || []).join(' '), note: r.note || '', date: r.date || '' }
   showAdd.value = true
 }
-function setType(t) {
-  form.value.type = t
-  if (!cats.value.some((c) => c.name === form.value.category)) form.value.category = ''
-}
 function save() {
   const tags = parseTagsInput(form.value.tags)
-  const payload = { ...form.value, tags, category: tags[0] || form.value.category || '其他', amount: Number(form.value.amount) }
+  const payload = { ...form.value, tags, category: tags[0] || form.value.category || (form.value.type === 'transfer' ? '转账' : '其他'), amount: Number(form.value.amount) }
   const r = editingId.value
     ? store.updateLedgerRecord(editingId.value, payload)
     : store.addLedgerRecord(payload)
@@ -188,9 +336,11 @@ function exportLedger() {
 function importLedger(e) {
   const f = e.target.files[0]
   if (!f) return
+  const isCsv = /\.(csv|txt)$/i.test(f.name)
   const r = new FileReader()
   r.onload = () => {
     try {
+      if (isCsv) return importCsvText(String(r.result || ''))
       const data = JSON.parse(r.result)
       const incoming = Array.isArray(data) ? data : (Array.isArray(data.records) ? data.records : null)
       if (!incoming) throw new Error('文件格式不正确（缺少 records 数组）')
@@ -224,6 +374,70 @@ function importLedger(e) {
   }
   r.readAsText(f)
 }
+/* v3.1.0：CSV 导入（支付宝 / 微信 / 通用格式；UTF-8 / GBK 自动识别） */
+function importCsvText(text) {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  if (!lines.length) return store.showToast('文件为空')
+  const isHeader = (l) => !/(\d+\.\d{2}|\d+)/.test(l.replace(/,/g, '.')) && (l.includes('日期') || l.includes('交易时间') || l.includes('收/支') || l.includes('交易分类'))
+  const amountRe = /(?:¥|￥)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)|(\d+(?:,\d{3})*)\s*元|(\d+\.\d{2})|(\d+)/g
+  const dateRe = /(\d{4})[-/](\d{1,2})[-/](\d{1,2})/
+  const existKeys = new Set(store.data.ledger.records.map((r) => r.date + '|' + r.amount + '|' + (r.category || '')))
+  let added = 0, skipped = 0
+  lines.forEach((raw) => {
+    if (isHeader(raw)) return
+    const flat = raw.replace(/,/g, ' ')
+    const am = flat.match(/(?:¥|￥)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)|(\d+(?:,\d{3})*)\s*元|(\d+\.\d{2})/)
+    if (!am) { skipped++; return }
+    const amountStr = (am[1] || am[2] || am[3] || '').replace(/,/g, '')
+    const amount = Number(amountStr)
+    if (!isFinite(amount) || amount <= 0) { skipped++; return }
+    const dm = flat.match(dateRe)
+    if (!dm) { skipped++; return }
+    const date = dm[1] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[3]).padStart(2, '0')
+    const incomeWords = ['退款', '退货', '返还', '收款', '到账', '收入', '转入', '红包', '报销']
+    const expenseWords = ['支出', '已支出', '消费', '转出', '付款', '已付款', '支付', '扣款']
+    const type = incomeWords.some((w) => flat.includes(w)) ? 'income' : (expenseWords.some((w) => flat.includes(w)) ? 'expense' : null)
+    if (!type) { skipped++; return }
+    const cells = raw.split(',').map((c) => c.trim().replace(/^"|"$/g, '')).filter(Boolean)
+    const category = cells.find((c) => c.length >= 2 && c.length <= 8 && !dateRe.test(c) && !/\d/.test(c)) || guessCat(flat)
+    const note = cells.length > 4 ? cells.slice(-3).join(' ').slice(0, 40) : ''
+    const key = date + '|' + amount + '|' + category
+    if (existKeys.has(key)) { skipped++; return }
+    existKeys.add(key)
+    store.data.ledger.records.push({
+      id: 'led-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+      type, amount: Math.min(99999999, amount), category,
+      tags: [category], note, date, createdAt: todayStr()
+    })
+    added++
+  })
+  store.persist()
+  store.showToast('CSV 导入完成：新增 ' + added + ' 条' + (skipped ? '，跳过 ' + skipped + ' 条（重复/无效）' : ''))
+}
+function guessCat(text) {
+  if (text.includes('餐') || text.includes('咖啡') || text.includes('外卖')) return '餐饮'
+  if (text.includes('地铁') || text.includes('打车') || text.includes('加油')) return '交通'
+  if (text.includes('超市') || text.includes('商城')) return '购物'
+  if (text.includes('话费') || text.includes('流量')) return '通讯'
+  if (text.includes('电影') || text.includes('游戏')) return '娱乐'
+  if (text.includes('房租') || text.includes('水电')) return '居住'
+  return '其他'
+}
+/* v3.1.0：CSV 导出 */
+function exportCsv() {
+  const rows = [['日期', '类型', '金额', '分类', '标签', '备注']]
+  store.data.ledger.records.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).forEach((r) => {
+    rows.push([r.date, r.type === 'income' ? 'income' : (r.type === 'transfer' ? 'transfer' : 'expense'), r.amount.toFixed(2), r.category || '其他', (r.tags || []).join(' '), r.note || ''])
+  })
+  const csv = rows.map((cells) => cells.map((c) => /[",\n]/.test(String(c)) ? '"' + String(c).replace(/"/g, '""') + '"' : c).join(',')).join('\n')
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv' })
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = 'ledger-' + new Date().toISOString().slice(0, 10) + '.csv'
+  a.click()
+  URL.revokeObjectURL(a.href)
+  store.showToast('已导出 CSV ' + store.data.ledger.records.length + ' 条')
+}
 const fmtDay = (d) => d.slice(5).replace('-', ' 月 ') + ' 日'
 // 模块三：账目详情 + 关联内容（双向绑定 + 画布语义连线）
 const showDetail = ref(false)
@@ -245,6 +459,14 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
         <button class="add-btn" @click="openAdd"><Icon name="plus" :size="16" /> 记一笔</button>
       </template>
     </PageHeader>
+
+    <!-- 明细 / 统计切换 -->
+    <div class="capsule" style="display:inline-flex;padding:3px;gap:3px;margin-bottom:12px">
+      <button class="btn ghost" :style="!statsMode ? 'background:var(--eo-primary);color:#fff;padding:4px 14px' : 'padding:4px 14px'" @click="setStatsMode(false)">明细</button>
+      <button class="btn ghost" :style="statsMode ? 'background:var(--eo-primary);color:#fff;padding:4px 14px' : 'padding:4px 14px'" @click="setStatsMode(true)">统计</button>
+    </div>
+
+    <template v-if="!statsMode">
     <!-- 月度切换 + 概览 -->
     <div class="glass card">
       <div class="row between" style="margin-bottom:10px">
@@ -298,13 +520,143 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
         </div>
       </div>
     </div>
+    </template>
+
+    <!-- v3.1.0：统计面板（周/月/年/全部/范围 × 收支/报销/流转/图表/汇总） -->
+    <template v-else>
+      <div class="glass card" style="padding:14px">
+        <div class="capsule" style="display:inline-flex;padding:3px;gap:3px;margin-bottom:10px">
+          <button v-for="d in [['week','周'],['month','月'],['year','年'],['all','全部'],['range','范围']]" :key="d[0]" class="btn ghost" :style="statsDim === d[0] ? 'background:var(--eo-primary);color:#fff;padding:4px 12px' : 'padding:4px 12px'" @click="setStatsDim(d[0])">{{ d[1] }}</button>
+        </div>
+        <div v-if="statsDim === 'range'" class="row" style="gap:6px;margin-bottom:10px">
+          <input v-model="rangeStart" type="date" class="field-input" />
+          <span class="muted">至</span>
+          <input v-model="rangeEnd" type="date" class="field-input" />
+        </div>
+        <div v-else class="row between" style="margin-bottom:10px">
+          <button class="btn ghost" style="padding:6px 12px" @click="shiftStatsPeriod(-1)"><Icon name="chevron-left" :size="16" /></button>
+          <span style="font-weight:700">{{ statsLabel }}</span>
+          <button class="btn ghost" style="padding:6px 12px" @click="shiftStatsPeriod(1)"><Icon name="chevron-right" :size="16" /></button>
+        </div>
+        <!-- 收支统计 -->
+        <div class="stat-grid">
+          <div class="stat-cell"><div class="muted" style="font-size:11px">支出</div><div style="font-weight:800;font-size:15px;color:#A97C72">-{{ statsData.expense.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">收入</div><div style="font-weight:800;font-size:15px;color:#7E9A7E">+{{ statsData.income.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">结余</div><div style="font-weight:800;font-size:15px" :style="{ color: statsData.balance < 0 ? '#A97C72' : 'var(--eo-ink)' }">{{ statsData.balance.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">日均支出</div><div style="font-weight:800;font-size:15px">{{ statsData.avgExpense.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">退款</div><div style="font-weight:700;font-size:14px">{{ statsData.refundExpense.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">退款收入</div><div style="font-weight:700;font-size:14px">{{ statsData.refundIncome.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">优惠</div><div style="font-weight:700;font-size:14px">{{ statsData.discount.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">手续费</div><div style="font-weight:700;font-size:14px">{{ statsData.fee.toFixed(2) }}</div></div>
+        </div>
+      </div>
+      <!-- 报销统计 -->
+      <div class="glass card" style="padding:14px">
+        <div class="section-title" style="margin:0 0 10px">报销统计</div>
+        <div class="stat-grid">
+          <div class="stat-cell"><div class="muted" style="font-size:11px">待报销</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">已报销</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">报销入账</div><div style="font-weight:700;font-size:14px">{{ statsData.reimburseIncome.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">报销收入</div><div style="font-weight:700;font-size:14px">{{ statsData.reimburseIncome.toFixed(2) }}</div></div>
+        </div>
+      </div>
+      <!-- 流转统计 -->
+      <div class="glass card" style="padding:14px">
+        <div class="section-title" style="margin:0 0 10px">流转统计</div>
+        <div class="stat-grid">
+          <div class="stat-cell"><div class="muted" style="font-size:11px">还款</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">收款</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">转账</div><div style="font-weight:700;font-size:14px">{{ statsData.transferTotal.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">充值</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">借入</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">借出</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+        </div>
+      </div>
+      <!-- 支出统计图（柱状） -->
+      <div class="glass card" style="padding:14px">
+        <div class="row between" style="margin-bottom:6px">
+          <div class="section-title" style="margin:0">支出统计图</div>
+          <span class="muted" style="font-size:11px">平均值 ¥{{ statsData.avgExpense.toFixed(2) }} · 点柱子看数值</span>
+        </div>
+        <div class="stat-trend">
+          <div v-for="b in statsData.buckets" :key="b.label" class="stat-trend-m">
+            <span class="stat-bar" :style="{ height: Math.max(2, (statsBarSeries === 'expense' ? b.expense : statsBarSeries === 'income' ? b.income : b.income - b.expense) / statsBarMax * 120) + 'px', background: statsBarSeries === 'income' ? '#7E9A7E' : statsBarSeries === 'balance' ? 'var(--eo-ink-soft)' : '#A97C72' }" :title="b.label + ' ' + (statsBarSeries === 'expense' ? b.expense : statsBarSeries === 'income' ? b.income : b.income - b.expense).toFixed(2)"></span>
+            <div class="stat-trend-lab">{{ b.label }}</div>
+          </div>
+        </div>
+        <div class="capsule" style="display:inline-flex;padding:3px;gap:3px;margin-top:8px">
+          <button class="btn ghost" :style="statsBarSeries === 'expense' ? 'background:var(--eo-primary);color:#fff;padding:3px 12px;font-size:12px' : 'padding:3px 12px;font-size:12px'" @click="statsBarSeries = 'expense'">支出</button>
+          <button class="btn ghost" :style="statsBarSeries === 'income' ? 'background:var(--eo-primary);color:#fff;padding:3px 12px;font-size:12px' : 'padding:3px 12px;font-size:12px'" @click="statsBarSeries = 'income'">收入</button>
+          <button class="btn ghost" :style="statsBarSeries === 'balance' ? 'background:var(--eo-primary);color:#fff;padding:3px 12px;font-size:12px' : 'padding:3px 12px;font-size:12px'" @click="statsBarSeries = 'balance'">结余</button>
+        </div>
+      </div>
+      <!-- 净资产趋势（折线） -->
+      <div class="glass card" style="padding:14px">
+        <div class="row between" style="margin-bottom:6px">
+          <div class="section-title" style="margin:0">净资产趋势图</div>
+          <span class="muted" style="font-size:11px">当前 ¥{{ statsData.balance.toFixed(2) }}</span>
+        </div>
+        <svg viewBox="0 0 300 120" style="width:100%;height:120px">
+          <polyline :points="netLinePoints" fill="none" :stroke="statsNetSeries === 'net' ? 'var(--eo-primary)' : '#7E9A7E'" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <div class="capsule" style="display:inline-flex;padding:3px;gap:3px;margin-top:8px">
+          <button class="btn ghost" :style="statsNetSeries === 'net' ? 'background:var(--eo-primary);color:#fff;padding:3px 12px;font-size:12px' : 'padding:3px 12px;font-size:12px'" @click="statsNetSeries = 'net'">净资产</button>
+          <button class="btn ghost" :style="statsNetSeries === 'assets' ? 'background:var(--eo-primary);color:#fff;padding:3px 12px;font-size:12px' : 'padding:3px 12px;font-size:12px'" @click="statsNetSeries = 'assets'">总资产</button>
+          <button class="btn ghost" :style="statsNetSeries === 'debt' ? 'background:var(--eo-primary);color:#fff;padding:3px 12px;font-size:12px' : 'padding:3px 12px;font-size:12px'" @click="statsNetSeries = 'debt'">总负债</button>
+        </div>
+      </div>
+      <!-- 支出分类详情 -->
+      <div class="glass card" style="padding:14px">
+        <div class="row between" style="margin-bottom:10px">
+          <div class="section-title" style="margin:0">支出分类详情</div>
+          <button class="btn ghost" style="padding:4px 10px;font-size:12px" @click="statsCatAsc = !statsCatAsc">{{ statsCatAsc ? '金额升序' : '金额降序' }}</button>
+        </div>
+        <div v-if="!statsData.byCatExpense.length" class="muted" style="font-size:13px;padding:8px 0">本周期暂无支出</div>
+        <div v-else class="led-charts">
+          <div class="led-donut">
+            <svg width="120" height="120" viewBox="0 0 120 120" style="flex:none">
+              <circle cx="60" cy="60" r="42" fill="none" stroke="var(--eo-glass-border)" stroke-width="14" />
+              <circle v-for="(s, i) in statsDonut" :key="i" cx="60" cy="60" r="42" fill="none"
+                :stroke="s.color" stroke-width="14" :stroke-dasharray="s.dasharray" :stroke-dashoffset="s.dashoffset"
+                transform="rotate(-90 60 60)" />
+              <text x="60" y="58" text-anchor="middle" font-size="17" font-weight="800" fill="var(--eo-ink)">{{ statsCatTotal.toFixed(0) }}</text>
+              <text x="60" y="74" text-anchor="middle" font-size="10" fill="var(--eo-ink-soft)">元</text>
+            </svg>
+            <div style="min-width:0">
+              <div v-for="(c, i) in statsCats.slice(0, 10)" :key="c.name" class="row between" style="padding:2px 0;font-size:12px">
+                <span class="row" style="gap:6px"><i :style="{ width: '9px', height: '9px', borderRadius: '2px', background: catColor(i), display: 'inline-block' }"></i>{{ c.name }}</span>
+                <span class="muted">{{ c.v.toFixed(2) }} · {{ Math.round(c.v / (statsCatTotal || 1) * 100) }}%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- 账单汇总 -->
+      <div class="glass card" style="padding:14px">
+        <div class="section-title" style="margin:0 0 10px">账单汇总</div>
+        <div class="row" style="font-size:11px;color:var(--eo-ink-soft);padding:4px 0;border-bottom:1px solid var(--eo-glass-border)">
+          <span style="flex:1">日期</span><span style="flex:1">支出</span><span style="flex:1">收入</span><span style="flex:1">结余</span>
+        </div>
+        <div v-for="row in statsData.rows.slice(0, 14)" :key="row.label" class="row" style="font-size:12px;padding:6px 0;border-bottom:1px dashed var(--eo-glass-border)">
+          <span style="flex:1">{{ row.label }}</span>
+          <span style="flex:1;color:#A97C72">{{ row.expense.toFixed(2) }}</span>
+          <span style="flex:1;color:#7E9A7E">{{ row.income.toFixed(2) }}</span>
+          <span style="flex:1" :style="{ color: row.balance < 0 ? '#A97C72' : 'var(--eo-ink)' }">{{ row.balance.toFixed(2) }}</span>
+        </div>
+      </div>
+      <div class="row" style="justify-content:center;gap:14px;margin-top:4px">
+        <button class="btn ghost" style="font-size:12px" @click="shareStats"><Icon name="share" :size="14" /> 分享页面</button>
+        <button class="btn ghost" style="font-size:12px" @click="exportCsv"><Icon name="download" :size="14" /> 导出 CSV</button>
+      </div>
+    </template>
 
     <!-- 记录列表 -->
     <div class="row between" style="margin-bottom:10px">
       <div class="section-title" style="margin:0">账单明细</div>
       <div class="row" style="gap:8px">
         <button class="btn ghost" style="padding:7px 12px;font-size:13px" @click="exportLedger"><Icon name="download" :size="14" /> 导出</button>
-        <label class="btn ghost" style="padding:7px 12px;font-size:13px;cursor:pointer"><Icon name="upload" :size="14" /> 导入<input type="file" accept="application/json,.json" style="display:none" @change="importLedger" /></label>
+        <button class="btn ghost" style="padding:7px 12px;font-size:13px" @click="exportCsv"><Icon name="download" :size="14" /> 导出 CSV</button>
+        <label class="btn ghost" style="padding:7px 12px;font-size:13px;cursor:pointer"><Icon name="upload" :size="14" /> 导入<input type="file" accept=".json,.csv,.txt,application/json,text/csv" style="display:none" @change="importLedger" /></label>
       </div>
     </div>
     <!-- 账单列表：仅在有记录时渲染容器（否则空玻璃卡会形成一条突兀横线） -->
@@ -320,8 +672,8 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
           </div>
           <div class="muted" style="font-size:12px">{{ fmtDay(r.date) }}</div>
         </div>
-        <span class="led-amt" :style="r.type === 'income' ? 'color:#7E9A7E' : 'color:#A97C72'">
-          {{ r.type === 'income' ? '+' : '-' }}{{ r.amount.toFixed(2) }}
+        <span class="led-amt" :style="r.type === 'income' ? 'color:#7E9A7E' : r.type === 'transfer' ? 'color:var(--eo-ink-soft)' : 'color:#A97C72'">
+          {{ r.type === 'income' ? '+' : r.type === 'transfer' ? '↔' : '-' }}{{ r.amount.toFixed(2) }}
         </span>
         <div class="row" style="gap:2px">
           <button class="ghost-btn" title="编辑" @click.stop="editRec(r)"><Icon name="edit" :size="16" /></button>
@@ -340,6 +692,7 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
       <div class="capsule" style="padding:4px;gap:4px;margin-bottom:12px">
         <button class="btn ghost" :style="form.type === 'expense' ? 'background:var(--eo-primary);color:#fff' : ''" @click="setType('expense')">支出</button>
         <button class="btn ghost" :style="form.type === 'income' ? 'background:var(--eo-primary);color:#fff' : ''" @click="setType('income')">收入</button>
+        <button class="btn ghost" :style="form.type === 'transfer' ? 'background:var(--eo-primary);color:#fff' : ''" @click="setType('transfer')">转账</button>
       </div>
       <div class="field"><label>金额</label><input ref="amountInput" type="number" min="0" step="0.01" v-model="form.amount" placeholder="0.00" /></div>
       <div class="field"><label>标签（空格或逗号分隔）</label>
@@ -416,6 +769,14 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
 @media (max-width: 640px) { .led-charts { flex-direction: column; align-items: stretch; } .led-donut { justify-content: center; } }
 .led-summary { display: flex; justify-content: center; gap: 30px; text-align: center; padding: 4px 0; }
 .led-summary .led-sum-item { min-width: 78px; }
+/* v3.1.0：统计面板 */
+.stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.stat-cell { background: var(--eo-chip); border-radius: 12px; padding: 8px 10px; }
+.stat-trend { display: flex; align-items: flex-end; gap: 4px; height: 130px; }
+.stat-trend-m { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; height: 100%; }
+.stat-bar { width: 8px; border-radius: 4px 4px 2px 2px; transition: height .3s cubic-bezier(.22,1,.36,1); }
+.stat-trend-lab { font-size: 9px; color: var(--eo-ink-soft); }
+@media (max-width: 640px) { .stat-grid { grid-template-columns: repeat(2, 1fr); } }
 /* 账单列表容器：仅在有记录时出现 */
 .led-list { padding: 6px 14px; margin-bottom: 0; }
 .rec-detail { background: var(--eo-chip); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }

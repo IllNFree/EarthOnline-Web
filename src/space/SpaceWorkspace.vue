@@ -197,11 +197,12 @@ onMounted(() => {
   maybeVoidEgg()
   // 竖屏首次直接进入画布（上次保存的是画布视图）：稍后展示手势提示
   setTimeout(() => maybeShowGestureHint(), 700)
-  // 竖屏初始即画布：自动按两列排布一次
+  // 竖屏初始即画布：自动按两列排布一次（先快照，切回横屏可还原）
   if (isNarrow.value && dedicatedMode.value === 'canvas' && browseMode.value !== 'tree') {
     const id = ws.currentId
     if (!portraitArranged.has(id)) {
       portraitArranged.add(id)
+      snapshotPortrait(id)
       setTimeout(() => {
         const n = arrangeTwoColumns(id)
         if (n > 0) toast(`竖屏已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`)
@@ -855,23 +856,44 @@ function isTwoColumnTidy(units) {
   return true
 }
 
-// 每个空间本次会话只在进入竖屏时自动整理一次
+// 竖屏两列整理前快照当前空间卡片坐标；切回横屏自动还原
 const portraitArranged = new Set()
-watch(isNarrow, (v) => {
-  if (!v || treeMode.value || dedicatedMode.value !== 'canvas') return
-  const id = ws.currentId
-  if (portraitArranged.has(id)) return
-  portraitArranged.add(id)
-  nextTick(() => {
-    const n = arrangeTwoColumns(id)
-    if (n > 0) toast(`竖屏已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`)
+const portraitSnapshot = new Map()
+function snapshotPortrait(spaceId) {
+  const cards = ws.nodes.filter((n) =>
+    n.spaceId === spaceId && CARD_LIKE_KINDS.includes(n.kind) &&
+    !n.parentId && !(n.childrenIds || []).length && !n.groupId)
+  if (cards.length < 2) return
+  portraitSnapshot.set(spaceId, cards.map((c) => ({ id: c.id, x: c.x, y: c.y, w: c.w, h: c.h })))
+}
+function restorePortrait(spaceId) {
+  const snap = portraitSnapshot.get(spaceId)
+  if (!snap) return
+  const map = new Map(snap.map((s) => [s.id, s]))
+  ws.nodes.forEach((n) => {
+    const s = map.get(n.id)
+    if (s) { n.x = s.x; n.y = s.y; n.w = s.w; n.h = s.h }
   })
+  portraitSnapshot.delete(spaceId)
+  ws.rebuildIndex()
+  ws.touch('layout:portrait-restore')
+  ui.tick++
+  if (canvasRef.value) { canvasRef.value.invalidate(); canvasRef.value.fitView() }
+}
+
+// 每个空间本次会话只在进入竖屏时自动整理一次
+watch(isNarrow, (v) => {
+  if (v) return // 进入竖屏：由下方 currentId watch / 初始逻辑负责
+  // 切回横屏：还原进入竖屏前的卡片坐标
+  const id = ws.currentId
+  if (dedicatedMode.value === 'canvas' && !treeMode.value) restorePortrait(id)
 })
-// 竖屏下切换空间：目标空间也自动两列排布一次
+// 竖屏下切换空间：目标空间也自动两列排布一次（先快照再整理）
 watch(() => ws.currentId, (id) => {
   if (!isNarrow.value || treeMode.value || dedicatedMode.value !== 'canvas') return
   if (portraitArranged.has(id)) return
   portraitArranged.add(id)
+  snapshotPortrait(id)
   nextTick(() => {
     const n = arrangeTwoColumns(id)
     if (n > 0) toast(`已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`)
