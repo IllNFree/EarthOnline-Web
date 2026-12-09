@@ -149,7 +149,7 @@ const statsNetSeries = ref('net')
 const statsCatAsc = ref(false)
 const statsBarMax = computed(() => Math.max(1, ...statsData.value.buckets.map((b) => Math.max(b.expense, b.income))))
 const statsCatTotal = computed(() => statsData.value.byCatExpense.reduce((s, c) => s + c.v, 0))
-const statsCats = computed(() => statsCatAsc.value ? statsData.value.byCatExpense.slice().sort((a, b) => a.name.localeCompare(b.name)) : statsData.value.byCatExpense)
+const statsCats = computed(() => statsData.value.byCatExpense.slice().sort((a, b) => statsCatAsc.value ? a.v - b.v : b.v - a.v))
 const statsDonut = computed(() => {
   const total = statsCatTotal.value || 1
   let acc = 0
@@ -161,13 +161,20 @@ const statsDonut = computed(() => {
     return seg
   })
 })
+const netSeriesValues = computed(() => {
+  let acc = 0
+  return statsData.value.buckets.map((b) => {
+    acc += statsNetSeries.value === 'net' ? b.income - b.expense : statsNetSeries.value === 'assets' ? b.income : b.expense
+    return acc
+  })
+})
+const netCurrentValue = computed(() => netSeriesValues.value.length ? netSeriesValues.value[netSeriesValues.value.length - 1] : 0)
 const netLinePoints = computed(() => {
-  const bs = statsData.value.buckets
-  if (!bs.length) return ''
-  const maxAbs = Math.max(1, ...bs.map((b) => Math.abs(statsNetSeries.value === 'net' ? b.income - b.expense : statsNetSeries.value === 'assets' ? b.income : b.expense)))
-  return bs.map((b, i) => {
-    const v = statsNetSeries.value === 'net' ? b.income - b.expense : statsNetSeries.value === 'assets' ? b.income : b.expense
-    const x = bs.length === 1 ? 150 : 10 + (280 * i) / (bs.length - 1)
+  const vs = netSeriesValues.value
+  if (!vs.length) return ''
+  const maxAbs = Math.max(1, ...vs.map((v) => Math.abs(v)))
+  return vs.map((v, i) => {
+    const x = vs.length === 1 ? 150 : 10 + (280 * i) / (vs.length - 1)
     const y = 110 - (v / maxAbs) * 90
     return x.toFixed(1) + ',' + y.toFixed(1)
   }).join(' ')
@@ -594,7 +601,7 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
       <div class="glass card" style="padding:14px">
         <div class="row between" style="margin-bottom:6px">
           <div class="section-title" style="margin:0">净资产趋势图</div>
-          <span class="muted" style="font-size:11px">当前 ¥{{ statsData.balance.toFixed(2) }}</span>
+          <span class="muted" style="font-size:11px">当前 ¥{{ netCurrentValue.toFixed(2) }}</span>
         </div>
         <svg viewBox="0 0 300 120" style="width:100%;height:120px">
           <polyline :points="netLinePoints" fill="none" :stroke="statsNetSeries === 'net' ? 'var(--eo-primary)' : '#7E9A7E'" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
@@ -650,6 +657,7 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
       </div>
     </template>
 
+    <template v-if="!statsMode">
     <!-- 记录列表 -->
     <div class="row between" style="margin-bottom:10px">
       <div class="section-title" style="margin:0">账单明细</div>
@@ -687,6 +695,7 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
     <EmptyState v-else icon="wallet" title="本月还没有账单" subtitle="点右上角「记一笔」，记录第一笔收支">
       <button class="btn" @click="openAdd"><Icon name="plus" :size="16" /> 记一笔</button>
     </EmptyState>
+    </template>
 
     <Modal :title="editingId ? '编辑账目' : '记一笔'" :show="showAdd" @close="showAdd = false; editingId = ''">
       <div class="capsule" style="padding:4px;gap:4px;margin-bottom:12px">

@@ -2133,7 +2133,7 @@ const shortHelp = [
   /* 竖屏工具条更紧凑 */
   .mdt-btn { min-width: 44px; height: 40px; font-size: 9px; }
   .mobile-dock-tools { padding: 4px 4px; bottom: max(220px, 38%); }
-  .canvas-fab-stack { bottom: 60px; gap: 8px; }
+  .canvas-fab-stack { bottom: calc(env(safe-area-inset-bottom, 0px) + 88px); gap: 8px; }
   .canvas-fab-add { width: 44px; height: 44px; }
   .mobile-tools { top: 50px; padding: 3px 4px; }
 }
