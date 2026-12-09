@@ -197,6 +197,17 @@ onMounted(() => {
   maybeVoidEgg()
   // 竖屏首次直接进入画布（上次保存的是画布视图）：稍后展示手势提示
   setTimeout(() => maybeShowGestureHint(), 700)
+  // 竖屏初始即画布：自动按两列排布一次
+  if (isNarrow.value && dedicatedMode.value === 'canvas' && browseMode.value !== 'tree') {
+    const id = ws.currentId
+    if (!portraitArranged.has(id)) {
+      portraitArranged.add(id)
+      setTimeout(() => {
+        const n = arrangeTwoColumns(id)
+        if (n > 0) toast(`竖屏已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`)
+      }, 900)
+    }
+  }
 })
 
 // 清空全部数据（设置页）后：画布实例被 KeepAlive 缓存，不会卸载，必须就地重建为首次安装版式
@@ -761,9 +772,72 @@ function tidyCurrentSpace() {
     return
   }
   const hasTree = ws.nodes.some((n) => n.spaceId === ws.currentId && (n.childrenIds || []).length > 0)
+  // 竖屏：两列瀑布流；桌面：类型分列+连线聚类
+  if (isNarrow.value && !hasTree) {
+    const n = arrangeTwoColumns(ws.currentId)
+    if (n > 0) { toast(`已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`); return }
+  }
   const n = packSpaceCards(ws.currentId, { standaloneOnly: hasTree })
   if (!n) toast(hasTree ? '当前布局已整理（脑图子树保持拓扑）' : '当前布局已整理，无需调整')
 }
+// 竖屏：卡片按两列瀑布流排布（每列固定宽，卡片在列内居中，按高度贪心填最短列）
+function arrangeTwoColumns(spaceId) {
+  const cards = ws.nodes.filter((n) =>
+    n.spaceId === spaceId && CARD_LIKE_KINDS.includes(n.kind) &&
+    !n.parentId && !(n.childrenIds || []).length && !n.stackId && !n.groupId)
+  if (cards.length < 2) return 0
+  if (isTwoColumnTidy(cards)) return 0
+  ws.pushUndo()
+  const gap = 24
+  const colW = 420
+  const colX = [0, colW + gap]
+  const colH = [0, 0]
+  cards.sort((a, b) => (a.y - b.y) || (a.x - b.x))
+  cards.forEach((c) => {
+    const col = colH[0] <= colH[1] ? 0 : 1
+    c.x = Math.round(colX[col] + Math.max(0, (colW - c.w) / 2))
+    c.y = colH[col]
+    colH[col] += c.h + gap
+  })
+  ws.rebuildIndex()
+  ws.touch('layout:portrait-2col')
+  ui.tick++
+  if (canvasRef.value) { canvasRef.value.invalidate(); canvasRef.value.fitView() }
+  return cards.length
+}
+
+/** 是否已是两列整齐排布（用于避免重复整理） */
+function isTwoColumnTidy(cards) {
+  if (cards.length < 2) return true
+  const xs = cards.map((c) => c.x + c.w / 2)
+  const minX = Math.min(...xs)
+  const maxX = Math.max(...xs)
+  if (maxX - minX < 120) return false // 单列或散乱
+  const mid = (minX + maxX) / 2
+  const cols = [[], []]
+  cards.forEach((c) => cols[c.x + c.w / 2 < mid ? 0 : 1].push(c))
+  if (!cols[0].length || !cols[1].length) return false
+  for (const col of cols) {
+    const sorted = col.sort((a, b) => a.y - b.y)
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].y < sorted[i - 1].y + sorted[i - 1].h) return false
+    }
+  }
+  return true
+}
+
+// 每个空间本次会话只在进入竖屏时自动整理一次
+const portraitArranged = new Set()
+watch(isNarrow, (v) => {
+  if (!v || treeMode.value || dedicatedMode.value !== 'canvas') return
+  const id = ws.currentId
+  if (portraitArranged.has(id)) return
+  portraitArranged.add(id)
+  nextTick(() => {
+    const n = arrangeTwoColumns(id)
+    if (n > 0) toast(`竖屏已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`)
+  })
+})
 // 跨空间一键整理：主页保持精心设计的仪表盘版式，不参与重排
 function tidyAllSpaces() {
   const ids = Object.keys(ws.spaces).filter((id) => id !== 'root')
