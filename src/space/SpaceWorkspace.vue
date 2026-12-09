@@ -782,26 +782,51 @@ function tidyCurrentSpace() {
 }
 // 竖屏：卡片按两列瀑布流排布（每列固定宽，卡片在列内居中，按高度贪心填最短列）
 function arrangeTwoColumns(spaceId) {
-  const cards = ws.nodes.filter((n) =>
+  const raw = ws.nodes.filter((n) =>
     n.spaceId === spaceId && CARD_LIKE_KINDS.includes(n.kind) &&
-    !n.parentId && !(n.childrenIds || []).length && !n.stackId && !n.groupId)
+    !n.parentId && !(n.childrenIds || []).length && !n.groupId)
+  // 堆叠组作为整体参与排布（避免组内卡片留在原位重叠）
+  const units = []
+  const seen = new Set()
+  raw.forEach((n) => {
+    if (seen.has(n.id)) return
+    if (n.stackId) {
+      const members = raw.filter((m) => m.stackId === n.stackId)
+      members.forEach((m) => seen.add(m.id))
+      const ax = Math.min(...members.map((m) => m.x))
+      const ay = Math.min(...members.map((m) => m.y))
+      const w = Math.max(...members.map((m) => m.x + m.w)) - ax
+      const h = Math.max(...members.map((m) => m.y + m.h)) - ay
+      units.push({ items: members, ax, ay, w, h })
+    } else {
+      seen.add(n.id)
+      units.push({ items: [n], ax: n.x, ay: n.y, w: n.w, h: n.h })
+    }
+  })
+  const cards = units
   if (cards.length < 2) return 0
-  if (isTwoColumnTidy(cards)) return 0
+  if (isTwoColumnTidy(units)) return 0
   ws.pushUndo()
   const gap = 24
   const colW = 420
   const colX = [0, colW + gap]
   const colH = [0, 0]
-  cards.sort((a, b) => (a.y - b.y) || (a.x - b.x))
-  cards.forEach((c) => {
+  cards.sort((a, b) => (a.ay - b.ay) || (a.ax - b.ax))
+  cards.forEach((u) => {
     const col = colH[0] <= colH[1] ? 0 : 1
-    // 自动调整卡片大小：统一列宽，等比缩放高度（限制在 200~480 防极端）
-    const scale = Math.min(1.25, Math.max(0.55, colW / c.w))
-    c.w = colW
-    c.h = Math.round(Math.max(200, Math.min(480, c.h * scale)))
-    c.x = Math.round(colX[col])
-    c.y = colH[col]
-    colH[col] += c.h + gap
+    // 自动调整卡片大小：统一列宽、等比缩放（保留宽高比，避免内容溢出造成视觉重叠）
+    const scale = Math.min(1.2, Math.max(0.5, colW / u.w))
+    const targetW = colW
+    const targetH = Math.round(Math.max(140, Math.min(600, u.h * scale)))
+    const dx = colX[col] - u.ax
+    const dy = colH[col] - u.ay
+    u.items.forEach((m) => {
+      m.w = Math.round(m.w * (targetW / u.w))
+      m.h = Math.round(m.h * (targetH / u.h))
+      m.x = Math.round(m.x + dx)
+      m.y = Math.round(m.y + dy)
+    })
+    colH[col] += targetH + gap
   })
   ws.rebuildIndex()
   ws.touch('layout:portrait-2col')
@@ -811,20 +836,20 @@ function arrangeTwoColumns(spaceId) {
 }
 
 /** 是否已是两列整齐排布（用于避免重复整理） */
-function isTwoColumnTidy(cards) {
-  if (cards.length < 2) return true
-  const xs = cards.map((c) => c.x + c.w / 2)
+function isTwoColumnTidy(units) {
+  if (units.length < 2) return true
+  const xs = units.map((u) => u.ax + u.w / 2)
   const minX = Math.min(...xs)
   const maxX = Math.max(...xs)
   if (maxX - minX < 120) return false // 单列或散乱
   const mid = (minX + maxX) / 2
   const cols = [[], []]
-  cards.forEach((c) => cols[c.x + c.w / 2 < mid ? 0 : 1].push(c))
+  units.forEach((u) => cols[u.ax + u.w / 2 < mid ? 0 : 1].push(u))
   if (!cols[0].length || !cols[1].length) return false
   for (const col of cols) {
-    const sorted = col.sort((a, b) => a.y - b.y)
+    const sorted = col.sort((a, b) => a.ay - b.ay)
     for (let i = 1; i < sorted.length; i++) {
-      if (sorted[i].y < sorted[i - 1].y + sorted[i - 1].h) return false
+      if (sorted[i].ay < sorted[i - 1].ay + sorted[i - 1].h) return false
     }
   }
   return true
@@ -840,6 +865,16 @@ watch(isNarrow, (v) => {
   nextTick(() => {
     const n = arrangeTwoColumns(id)
     if (n > 0) toast(`竖屏已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`)
+  })
+})
+// 竖屏下切换空间：目标空间也自动两列排布一次
+watch(() => ws.currentId, (id) => {
+  if (!isNarrow.value || treeMode.value || dedicatedMode.value !== 'canvas') return
+  if (portraitArranged.has(id)) return
+  portraitArranged.add(id)
+  nextTick(() => {
+    const n = arrangeTwoColumns(id)
+    if (n > 0) toast(`已按两列排布 ${n} 张卡片（Ctrl+Z 可撤销）`)
   })
 })
 // 跨空间一键整理：主页保持精心设计的仪表盘版式，不参与重排
