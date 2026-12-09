@@ -1978,9 +1978,10 @@ const shortHelp = [
   /* 列表/画布切换按钮保留文字，保证竖屏下可发现 */
   .top-actions .top-btn.tree-toggle { gap: 5px; padding: 0 9px; }
   .top-actions .top-btn.tree-toggle span { display: inline; }
-  .topbar { gap: 8px; padding: 0 10px; height: 50px; }
-  .dedicated-region { top: 50px; }
-  .crumbs { font-size: 10px; }
+  .topbar { gap: 6px; padding: 0 8px; height: 46px; }
+  .dedicated-region { top: 46px; }
+  .crumbs { font-size: 10px; gap: 2px; }
+  .crumb { padding: 4px 6px; }
   /* 竖屏：缩放竖排（由 .canvas-fab-stack 承载，与新增按钮合并为右下浮层） */
   .zoom-pill {
     left: auto; right: 12px; bottom: 64px;
@@ -1988,12 +1989,18 @@ const shortHelp = [
   }
   .zoom-sep { width: 18px; height: 1px; margin: 2px 0; }
   .zoom-btn.wide { width: 28px; }
-  .selbar { bottom: calc(env(safe-area-inset-bottom, 0px) + 144px); max-width: calc(100vw - 24px); }
+  .selbar { bottom: calc(env(safe-area-inset-bottom, 0px) + 130px); max-width: calc(100vw - 24px); }
   .minimap-slot { display: none; }
   .stage-meta { display: none; }
   .help-grid { grid-template-columns: 1fr; }
   .drawer { width: min(320px, 86vw); }
-  .more-pop { right: -6px; width: 168px; max-height: calc(100vh - 76px); overflow-y: auto; }
+  .more-pop { right: -6px; width: 168px; max-height: calc(100vh - 70px); overflow-y: auto; }
+  /* 竖屏工具条更紧凑 */
+  .mdt-btn { min-width: 44px; height: 40px; font-size: 9px; }
+  .mobile-dock-tools { padding: 4px 4px; bottom: max(220px, 38%); }
+  .canvas-fab-stack { bottom: 60px; gap: 8px; }
+  .canvas-fab-add { width: 44px; height: 44px; }
+  .mobile-tools { top: 50px; padding: 3px 4px; }
 }
 @media (max-width: 520px) {
   /* 只显示当前空间名，隐藏面包屑层级与分隔符 */
@@ -2001,6 +2008,12 @@ const shortHelp = [
   .crumb-sep { display: none; }
   .crumb:not(.on) { display: none; }
   .crumb.on { max-width: 44vw; overflow: hidden; text-overflow: ellipsis; }
+  /* 超窄屏：进一步压缩 */
+  .topbar { height: 44px; }
+  .dedicated-region { top: 44px; }
+  .mobile-tools { top: 48px; }
+  .mdt-btn { min-width: 40px; height: 36px; font-size: 8.5px; }
+  .canvas-fab-add { width: 40px; height: 40px; }
 }
 @media (max-height: 640px) {
   .minimap-slot { display: none; }
