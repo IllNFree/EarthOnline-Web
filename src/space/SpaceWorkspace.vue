@@ -1838,9 +1838,9 @@ const shortHelp = [
 }
 .canvas-fab-add:active { transform: scale(.92); }
 
-/* 竖屏：右侧浮动工具条（画布页唯一 dock，与安卓端对齐） */
+/* 竖屏：右侧浮动工具条（画布页唯一 dock，与安卓端对齐；底部让位缩放浮层防重叠） */
 .mobile-dock-tools {
-  position: absolute; right: 10px; top: 50%; transform: translateY(-50%); z-index: 26;
+  position: absolute; right: 10px; bottom: max(262px, 42%); z-index: 26;
   display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px;
   background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 999px;
   box-shadow: 0 18px 44px -26px rgba(0,0,0,.4), 0 2px 8px rgba(0,0,0,.04);
