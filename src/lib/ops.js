@@ -453,13 +453,17 @@ export function addLedgerRecord(state, data) {
   if (!isFinite(amount) || amount <= 0) return { ok: false, error: '金额必须大于 0' }
   const rec = {
     id: uid('led'),
-    type: data.type === 'income' ? 'income' : 'expense',
+    type: data.type === 'income' ? 'income' : (data.type === 'transfer' ? 'transfer' : 'expense'),
     amount: Math.min(99999999, amount),
     category: String(data.category || '其他'),
     tags: parseTagsInput(data.tags),
     note: String(data.note || ''),
     date: /^\d{4}-\d{2}-\d{2}$/.test(data.date) ? data.date : todayStr(),
     createdAt: todayStr(),
+    // 批3：流转子类型 / 报销状态 / 报销关联支出（与 Android DB15 对齐，旧档缺省为空）
+    subtype: String(data.subtype || ''),
+    reimburseStatus: String(data.reimburseStatus || ''),
+    reimburseOf: String(data.reimburseOf || ''),
     // 3.0：可关联任务（记账 ↔ 任务），为空表示未关联
     taskId: data.taskId ? String(data.taskId) : null
   }
@@ -475,11 +479,15 @@ export function updateLedgerRecord(state, id, data) {
     if (!isFinite(amount) || amount <= 0) return { ok: false, error: '金额必须大于 0' }
     rec.amount = Math.min(99999999, amount)
   }
-  if (data.type !== undefined) rec.type = data.type === 'income' ? 'income' : 'expense'
+  if (data.type !== undefined) rec.type = data.type === 'income' ? 'income' : (data.type === 'transfer' ? 'transfer' : 'expense')
   if (data.category !== undefined) rec.category = String(data.category || '其他').slice(0, 60)
   if (data.tags !== undefined) rec.tags = parseTagsInput(data.tags)
   if (data.note !== undefined) rec.note = String(data.note || '').slice(0, 500)
   if (data.date !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(data.date)) rec.date = data.date
+  // 批3：流转子类型 / 报销状态 / 报销关联支出
+  if (data.subtype !== undefined) rec.subtype = String(data.subtype || '')
+  if (data.reimburseStatus !== undefined) rec.reimburseStatus = String(data.reimburseStatus || '')
+  if (data.reimburseOf !== undefined) rec.reimburseOf = String(data.reimburseOf || '')
   // 3.0：关联 / 解除关联任务
   if (data.taskId !== undefined) {
     rec.taskId = data.taskId ? String(data.taskId) : null

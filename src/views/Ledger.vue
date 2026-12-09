@@ -17,7 +17,10 @@ const store = useAppStore()
 const dialog = useDialogStore()
 const route = useRoute()
 const showAdd = ref(false)
-const form = ref({ type: 'expense', amount: '', category: '', tags: '', note: '', date: '' })
+const form = ref({ type: 'expense', amount: '', category: '', tags: '', note: '', date: '', subtype: '', reimburseStatus: '', reimburseOf: '' })
+// 批3：待报销支出（供报销收入勾销选择）
+const pendingExpenses = computed(() => store.data.ledger.records.filter((r) => r.type === 'expense' && r.reimburseStatus === 'pending'))
+const FLOW_SUBTYPES = ['转账', '充值', '借入', '借出', '还款', '收款']
 // v3.1.0：账本记录按标签聚合；旧档无 tags 时回退 category
 const recTags = (r) => (Array.isArray(r && r.tags) && r.tags.length) ? r.tags : (r && r.category ? [r.category] : [])
 const editingId = ref('')
@@ -96,7 +99,11 @@ const statsData = computed(() => {
   const discount = inPeriod.filter((r) => r.type !== 'transfer' && recTags(r).some((t) => t.includes('优惠'))).reduce((s, r) => s + r.amount, 0)
   const fee = inPeriod.filter((r) => r.type !== 'transfer' && recTags(r).some((t) => t.includes('手续费'))).reduce((s, r) => s + r.amount, 0)
   const transferTotal = transfers.reduce((s, r) => s + r.amount, 0)
-  const reimburseIncome = inPeriod.filter((r) => r.type === 'income' && recTags(r).some((t) => t.includes('报销'))).reduce((s, r) => s + r.amount, 0)
+  // 批3：流转六类（旧档无 subtype 归「转账」）与报销待办/已办
+  const flowSum = (s) => transfers.filter((r) => (r.subtype || '转账') === s).reduce((a, r) => a + r.amount, 0)
+  const reimbursePending = inPeriod.filter((r) => r.type === 'expense' && r.reimburseStatus === 'pending').reduce((s, r) => s + r.amount, 0)
+  const reimburseDone = inPeriod.filter((r) => r.type === 'expense' && r.reimburseStatus === 'done').reduce((s, r) => s + r.amount, 0)
+  const reimburseIncome = inPeriod.filter((r) => r.type === 'income' && (r.subtype === '报销' || recTags(r).some((t) => t.includes('报销')))).reduce((s, r) => s + r.amount, 0)
   // 每日桶（月/周按日，年/全部/范围按月）
   const buckets = []
   if (statsDim.value === 'month' || statsDim.value === 'week') {
@@ -141,7 +148,10 @@ const statsData = computed(() => {
     periodLabel: statsLabel.value, expense, income, balance: income - expense,
     avgExpense: days > 0 ? expense / days : 0, buckets, rows,
     byCatExpense: catSums(false), byCatIncome: catSums(true),
-    refundExpense, refundIncome, discount, fee, transferTotal, reimburseIncome
+    refundExpense, refundIncome, discount, fee, transferTotal, reimburseIncome,
+    flowTransfer: flowSum('转账'), flowTopup: flowSum('充值'), flowBorrowIn: flowSum('借入'),
+    flowBorrowOut: flowSum('借出'), flowRepay: flowSum('还款'), flowCollect: flowSum('收款'),
+    reimbursePending, reimburseDone
   }
 })
 const statsBarSeries = ref('expense')
@@ -277,27 +287,41 @@ function addCat() {
 
 function openAdd() {
   editingId.value = ''
-  form.value = { type: 'expense', amount: '', category: '', tags: '', note: '', date: '' }
+  form.value = { type: 'expense', amount: '', category: '', tags: '', note: '', date: '', subtype: '', reimburseStatus: '', reimburseOf: '' }
   showAdd.value = true
 }
 function setType(t) {
   form.value.type = t
+  form.value.subtype = t === 'transfer' ? '转账' : ''
+  form.value.reimburseStatus = ''
+  form.value.reimburseOf = ''
   if (t === 'transfer') { form.value.category = '转账'; form.value.tags = '' }
   else if (!cats.value.some((c) => c.name === form.value.category)) form.value.category = ''
 }
 // 编辑已有记录：复用「记一笔」浮层，保存时走 updateLedgerRecord
 function editRec(r) {
   editingId.value = r.id
-  form.value = { type: r.type, amount: String(r.amount), category: r.category || '', tags: (r.tags || []).join(' '), note: r.note || '', date: r.date || '' }
+  form.value = { type: r.type, amount: String(r.amount), category: r.category || '', tags: (r.tags || []).join(' '), note: r.note || '', date: r.date || '', subtype: r.subtype || '', reimburseStatus: r.reimburseStatus || '', reimburseOf: r.reimburseOf || '' }
   showAdd.value = true
 }
 function save() {
   const tags = parseTagsInput(form.value.tags)
-  const payload = { ...form.value, tags, category: tags[0] || form.value.category || (form.value.type === 'transfer' ? '转账' : '其他'), amount: Number(form.value.amount) }
+  const payload = {
+    ...form.value, tags,
+    category: tags[0] || form.value.category || (form.value.type === 'transfer' ? '转账' : '其他'),
+    amount: Number(form.value.amount),
+    subtype: form.value.type === 'transfer' ? (form.value.subtype || '转账') : (form.value.type === 'income' && form.value.reimburseOf ? '报销' : ''),
+    reimburseStatus: form.value.type === 'expense' ? form.value.reimburseStatus : '',
+    reimburseOf: form.value.type === 'income' ? form.value.reimburseOf : ''
+  }
   const r = editingId.value
     ? store.updateLedgerRecord(editingId.value, payload)
     : store.addLedgerRecord(payload)
   if (!r.ok) return store.showToast(r.error)
+  // 批3：报销收入自动勾销关联的待报销支出
+  if (payload.type === 'income' && payload.reimburseOf) {
+    store.updateLedgerRecord(payload.reimburseOf, { reimburseStatus: 'done' })
+  }
   store.showToast(editingId.value ? '已保存修改' : '已记账')
   showAdd.value = false
   editingId.value = ''
@@ -360,13 +384,16 @@ function importLedger(e) {
         if (id && existIds.has(id)) { skipped++; return } // 按 id 去重，不覆盖已有记录
         store.data.ledger.records.push({
           id: id || 'led-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
-          type: raw.type === 'income' ? 'income' : 'expense',
+          type: raw.type === 'income' ? 'income' : (raw.type === 'transfer' ? 'transfer' : 'expense'),
           amount: Math.min(99999999, amount),
           category: String(raw.category || '其他'),
           tags: parseTagsInput(raw.tags),
           note: String(raw.note || ''),
           date: /^\d{4}-\d{2}-\d{2}$/.test(raw.date || '') ? raw.date : todayStr(),
-          createdAt: String(raw.createdAt || todayStr())
+          createdAt: String(raw.createdAt || todayStr()),
+          subtype: String(raw.subtype || ''),
+          reimburseStatus: String(raw.reimburseStatus || ''),
+          reimburseOf: String(raw.reimburseOf || '')
         })
         existIds.add(id)
         added++
@@ -561,8 +588,8 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
       <div class="glass card" style="padding:14px">
         <div class="section-title" style="margin:0 0 10px">报销统计</div>
         <div class="stat-grid">
-          <div class="stat-cell"><div class="muted" style="font-size:11px">待报销</div><div style="font-weight:700;font-size:14px">0.00</div></div>
-          <div class="stat-cell"><div class="muted" style="font-size:11px">已报销</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">待报销</div><div style="font-weight:700;font-size:14px">{{ statsData.reimbursePending.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">已报销</div><div style="font-weight:700;font-size:14px">{{ statsData.reimburseDone.toFixed(2) }}</div></div>
           <div class="stat-cell"><div class="muted" style="font-size:11px">报销入账</div><div style="font-weight:700;font-size:14px">{{ statsData.reimburseIncome.toFixed(2) }}</div></div>
           <div class="stat-cell"><div class="muted" style="font-size:11px">报销收入</div><div style="font-weight:700;font-size:14px">{{ statsData.reimburseIncome.toFixed(2) }}</div></div>
         </div>
@@ -571,12 +598,12 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
       <div class="glass card" style="padding:14px">
         <div class="section-title" style="margin:0 0 10px">流转统计</div>
         <div class="stat-grid">
-          <div class="stat-cell"><div class="muted" style="font-size:11px">还款</div><div style="font-weight:700;font-size:14px">0.00</div></div>
-          <div class="stat-cell"><div class="muted" style="font-size:11px">收款</div><div style="font-weight:700;font-size:14px">0.00</div></div>
-          <div class="stat-cell"><div class="muted" style="font-size:11px">转账</div><div style="font-weight:700;font-size:14px">{{ statsData.transferTotal.toFixed(2) }}</div></div>
-          <div class="stat-cell"><div class="muted" style="font-size:11px">充值</div><div style="font-weight:700;font-size:14px">0.00</div></div>
-          <div class="stat-cell"><div class="muted" style="font-size:11px">借入</div><div style="font-weight:700;font-size:14px">0.00</div></div>
-          <div class="stat-cell"><div class="muted" style="font-size:11px">借出</div><div style="font-weight:700;font-size:14px">0.00</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">还款</div><div style="font-weight:700;font-size:14px">{{ statsData.flowRepay.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">收款</div><div style="font-weight:700;font-size:14px">{{ statsData.flowCollect.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">转账</div><div style="font-weight:700;font-size:14px">{{ statsData.flowTransfer.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">充值</div><div style="font-weight:700;font-size:14px">{{ statsData.flowTopup.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">借入</div><div style="font-weight:700;font-size:14px">{{ statsData.flowBorrowIn.toFixed(2) }}</div></div>
+          <div class="stat-cell"><div class="muted" style="font-size:11px">借出</div><div style="font-weight:700;font-size:14px">{{ statsData.flowBorrowOut.toFixed(2) }}</div></div>
         </div>
       </div>
       <!-- 支出统计图（柱状） -->
@@ -702,6 +729,33 @@ const relatedForDetail = computed(() => (detailRec.value ? store.relatedEntities
         <button class="btn ghost" :style="form.type === 'expense' ? 'background:var(--eo-primary);color:#fff' : ''" @click="setType('expense')">支出</button>
         <button class="btn ghost" :style="form.type === 'income' ? 'background:var(--eo-primary);color:#fff' : ''" @click="setType('income')">收入</button>
         <button class="btn ghost" :style="form.type === 'transfer' ? 'background:var(--eo-primary);color:#fff' : ''" @click="setType('transfer')">转账</button>
+      </div>
+      <!-- 批3：流转子类型（仅转账） -->
+      <div v-if="form.type === 'transfer'" class="field"><label>流转类型</label>
+        <div class="row wrap" style="gap:6px">
+          <button v-for="s in FLOW_SUBTYPES" :key="s" class="chip" :style="form.subtype === s ? 'background:var(--eo-primary);color:#fff;border-color:transparent' : ''" @click="form.subtype = s">{{ s }}</button>
+        </div>
+      </div>
+      <!-- 批3：支出标记待报销 -->
+      <div v-if="form.type === 'expense'" class="field">
+        <label class="row" style="gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" :checked="form.reimburseStatus === 'pending'" @change="form.reimburseStatus = $event.target.checked ? 'pending' : ''" />
+          标记为待报销（可在记报销收入时勾销）
+        </label>
+      </div>
+      <!-- 批3：收入标记报销 + 勾销待报销支出 -->
+      <div v-if="form.type === 'income'" class="field">
+        <label class="row" style="gap:8px;cursor:pointer;font-size:13px">
+          <input type="checkbox" :checked="form.subtype === '报销' || !!form.reimburseOf" @change="form.subtype = $event.target.checked ? '报销' : ''; if (!$event.target.checked) form.reimburseOf = ''" />
+          标记为报销收入
+        </label>
+        <div v-if="(form.subtype === '报销' || !!form.reimburseOf) && pendingExpenses.length" style="margin-top:8px">
+          <label style="font-size:12px" class="muted">勾销待报销支出（可选，保存后自动标记已报销）</label>
+          <select v-model="form.reimburseOf" class="field-input" style="width:100%;margin-top:4px">
+            <option value="">不勾销</option>
+            <option v-for="p in pendingExpenses.slice(0, 12)" :key="p.id" :value="p.id">{{ p.date }} · {{ p.category }} · ¥{{ p.amount.toFixed(2) }}</option>
+          </select>
+        </div>
       </div>
       <div class="field"><label>金额</label><input ref="amountInput" type="number" min="0" step="0.01" v-model="form.amount" placeholder="0.00" /></div>
       <div class="field"><label>标签（空格或逗号分隔）</label>
