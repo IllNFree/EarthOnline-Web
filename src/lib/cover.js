@@ -1,6 +1,7 @@
 // ===== 链接封面：后端抓取 og:image / twitter:image，失败回退站点 favicon / 稳定渐变占位 =====
 // 后端只返回图片 URL，不转发图片二进制；任何失败都静默返回 null，不阻塞保存流程。
 import { loadCloudConfig } from './cloud.js'
+import { isImageUrl } from './linkImport.js'
 
 const COVER_TIMEOUT_MS = 10000
 
@@ -38,6 +39,48 @@ export async function fetchLinkCover(url) {
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+/** v3.1.2：轻量版链接导入 —— 通过服务端读取公开页面元数据（标题/价格/封面/平台） */
+export async function fetchProductMeta(url) {
+  const link = String(url || '').trim()
+  if (!/^https?:\/\//i.test(link)) return { ok: false, error: '链接不合法' }
+  if (isImageUrl(link)) {
+    let title = '图片'
+    try {
+      const u = new URL(link)
+      const base = u.pathname.split('/').filter(Boolean).pop() || ''
+      title = decodeURIComponent(base).replace(/\.[a-z0-9]{2,5}$/i, '') || '图片'
+    } catch (e) {}
+    return { ok: true, url: link, platformLabel: '图片链接', title, price: null, currency: 'CNY', image: link, isImage: true }
+  }
+  const cfg = loadCloudConfig()
+  const remoteBase = baseOf(cfg)
+  const origins = [remoteBase]
+  if (typeof window !== 'undefined' && /(^|\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/.test(remoteBase)) {
+    origins.push('')
+  }
+  let lastError = ''
+  for (const origin of origins) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null
+    try {
+      const res = await fetch(origin + '/api/product-meta?url=' + encodeURIComponent(link), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      })
+      if (!res.ok) { lastError = '解析服务返回 HTTP ' + res.status; continue }
+      const data = await res.json().catch(() => null)
+      if (data && typeof data === 'object') return data
+      lastError = '解析服务返回内容异常'
+    } catch (e) {
+      lastError = (e && e.name === 'AbortError') ? '解析超时' : '无法连接解析服务'
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+  return { ok: false, error: lastError || '解析服务不可用' }
 }
 
 /** 站点 favicon（DuckDuckGo 图标服务），用于封面抓取失败时的静默回退。 */

@@ -53,16 +53,14 @@ export const ACHIEVEMENTS = [
   { key: 'egg_memo_emoji', title: '表情包', desc: '笔记含 emoji', icon: 'egg' },
   { key: 'egg_newyear', title: '新年快乐', desc: '元旦打卡', icon: 'egg' },
   { key: 'egg_throwback', title: '时光机', desc: '查看历年今日', icon: 'egg' },
-  { key: 'egg_memory_album', title: '回忆相册', desc: '打开记忆相册', icon: 'egg' },
   // 隐藏成就（Web 彩蛋）：解锁前不展示标题与条件，点击后由成就页直接写入解锁记录
   { key: 'egg_rickroll', title: '你被骗了', desc: '一个不该被发现的彩蛋', icon: 'egg' },
   { key: 'egg_self_inflicted', title: '你自找的', desc: '隐藏彩蛋 · 把头像旁的小熊点了六次', icon: 'egg' },
   // ===== Web 专属成就（Web 独有能力，不进 canonical 三端）=====
   { key: 'web_whiteboard_first', title: '开板', desc: '在画布上创建第一个节点', icon: 'layout' },
-  { key: 'web_whiteboard_ten', title: '灵感墙', desc: '画布上累计 10 个节点', icon: 'layout' },
+  { key: 'web_whiteboard_ten', title: '灵感墙', desc: '累计在画布上创建 10 个节点', icon: 'layout' },
   { key: 'web_bilink_first', title: '牵线搭桥', desc: '建立第一条双向链接', icon: 'link' },
   { key: 'web_bilink_ten', title: '知识网络', desc: '累计 10 条双向链接', icon: 'link' },
-  { key: 'web_dashboard_first', title: '自定义看板', desc: '拖拽调整一次看板布局', icon: 'grid' },
   { key: 'web_ai_chat', title: '灵光一现', desc: '与 AI 中枢完成一次对话', icon: 'sparkles' },
   { key: 'web_tool_call', title: '言出必行', desc: '通过自然语言让 AI 执行一次操作', icon: 'sparkles' },
   { key: 'web_import_data', title: '拾荒者', desc: '导入一次外部账单或旧版笔记', icon: 'download' },
@@ -76,7 +74,15 @@ export const ACHIEVEMENTS = [
   { key: 'web_crossspace_first', title: '跨界搬运', desc: '第一次把卡片拖入其他空间', icon: 'layers' },
   { key: 'web_ai_card', title: '心想事成', desc: '让 AI 在画布上创建一张卡片', icon: 'sparkles' },
   { key: 'web_ai_summary', title: '一语中的', desc: '让 AI 总结一次画布内容', icon: 'sparkles' },
-  { key: 'web_music_first', title: '第一首', desc: '播放一次音乐卡', icon: 'music' }
+  { key: 'web_music_first', title: '第一首', desc: '播放一次音乐卡', icon: 'music' },
+  // ===== 记账 / 相册 / 音乐 / Steam（v3.2.0 新增）=====
+  { key: 'web_ledger_first', title: '第一笔账', desc: '记下第一笔账目', icon: 'wallet' },
+  { key: 'web_ledger_ten', title: '账目分明', desc: '累计记账 10 笔', icon: 'wallet' },
+  { key: 'web_ledger_book', title: '分账有方', desc: '创建第一个自定义账本', icon: 'book' },
+  { key: 'web_photo_first', title: '定格瞬间', desc: '在相册添加第一张照片', icon: 'image' },
+  { key: 'web_photo_ten', title: '光影记忆', desc: '相册累计 10 张照片', icon: 'image' },
+  { key: 'web_music_ten', title: '单曲循环', desc: '累计播放 10 次音乐卡', icon: 'music' },
+  { key: 'web_steam_bind', title: '游戏入库', desc: '绑定 Steam 账号或添加第一款手动游戏', icon: 'game' }
 ]
 
 // 所有彩蛋类成就统一标记为隐藏成就（Steam 风格）：解锁前不对外展示标题与达成条件
@@ -136,6 +142,19 @@ function ageYears(birthDate) {
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
 const textOf = (x) => String((x && (x.title || x.markdown || x.name || '')) || '')
 const hourNow = () => new Date().getHours()
+const ledgerCount = (s) => (s && s.ledger && Array.isArray(s.ledger.records) ? s.ledger.records.length : 0)
+const customBookCount = (s) => ((s && s.ledger && Array.isArray(s.ledger.books)) ? s.ledger.books.filter((b) => b && b.id && b.id !== 'default').length : 0)
+const steamBound = (s) => {
+  const st = (s && s.steam) || {}
+  return !!(st.steamId || (st.profile && st.profile.steamId) || (Array.isArray(st.manualGames) && st.manualGames.length))
+}
+// 画布节点数：统计当前画布里累计创建的节点（webMilestones.canvasNode，由 SpaceWorkspace 在 node:add 时累加）；
+// 同时兼容旧版白板数据 whiteboardNodes，避免老用户进度回退
+const canvasNodeCount = (s) => {
+  const wm = (s && s.webMilestones) || {}
+  const legacy = Array.isArray(s && s.whiteboardNodes) ? s.whiteboardNodes.length : 0
+  return Math.max(Number(wm.canvasNode) || 0, legacy)
+}
 
 // ---------- 进度规则（成就页进度条复用）----------
 const PROGRESS = {
@@ -168,12 +187,19 @@ const PROGRESS = {
   egg_streak_365: { goal: 365, cur: streakDays },
   grand_slam: { goal: 30, cur: (s) => (s.achievements || []).length },
   five_star: { goal: 3, cur: (s) => ((s.profile && s.profile.wornBadges) || []).length },
-  web_whiteboard_first: { goal: 1, cur: (s) => (s.whiteboardNodes || []).length },
-  web_whiteboard_ten: { goal: 10, cur: (s) => (s.whiteboardNodes || []).length },
+  web_whiteboard_first: { goal: 1, cur: canvasNodeCount },
+  web_whiteboard_ten: { goal: 10, cur: canvasNodeCount },
   web_bilink_first: { goal: 1, cur: (s) => (s.biLinks || []).length },
   web_bilink_ten: { goal: 10, cur: (s) => (s.biLinks || []).length },
   web_space_first: { goal: 1, cur: (s) => ((s.webMilestones && s.webMilestones.spaceCreate) || 0) },
-  web_space_five: { goal: 5, cur: (s) => ((s.webMilestones && s.webMilestones.spaceCreate) || 0) }
+  web_space_five: { goal: 5, cur: (s) => ((s.webMilestones && s.webMilestones.spaceCreate) || 0) },
+  web_ledger_first: { goal: 1, cur: ledgerCount },
+  web_ledger_ten: { goal: 10, cur: ledgerCount },
+  web_ledger_book: { goal: 1, cur: customBookCount },
+  web_photo_first: { goal: 1, cur: (s) => live(s, 'photos').length },
+  web_photo_ten: { goal: 10, cur: (s) => live(s, 'photos').length },
+  web_music_ten: { goal: 10, cur: (s) => ((s.webMilestones && s.webMilestones.musicPlay) || 0) },
+  web_steam_bind: { goal: 1, cur: (s) => (steamBound(s) ? 1 : 0) }
 }
 
 export function achievementProgress(key, state) {
@@ -224,7 +250,6 @@ export function evaluate(state) {
   if (ach.length >= 30) add('grand_slam')
   if (s.profile && s.profile.gender === '沃尔玛购物袋') add('walmart_egg')
   if (s.eggs && s.eggs.throwbackViewed) add('egg_throwback')
-  if (s.eggs && s.eggs.albumViewed) add('egg_memory_album')
   if (s.eggs && s.eggs.blankTitleTries >= 1) add('egg_blank_title')
 
   // 使用天数 / 成年
@@ -258,13 +283,12 @@ export function evaluate(state) {
   if (today.slice(5) === '01-01') add('egg_newyear')
 
   // Web 专属
-  const wn = Array.isArray(s.whiteboardNodes) ? s.whiteboardNodes : []
-  if (wn.length >= 1) add('web_whiteboard_first')
-  if (wn.length >= 10) add('web_whiteboard_ten')
+  const cn = canvasNodeCount(s)
+  if (cn >= 1) add('web_whiteboard_first')
+  if (cn >= 10) add('web_whiteboard_ten')
   const bl = Array.isArray(s.biLinks) ? s.biLinks : []
   if (bl.length >= 1) add('web_bilink_first')
   if (bl.length >= 10) add('web_bilink_ten')
-  if (Array.isArray(s.dashboardLayout) && s.dashboardLayout.length >= 2) add('web_dashboard_first')
   if ((wm.aiChat || 0) >= 1) add('web_ai_chat')
   if ((wm.toolCall || 0) >= 1) add('web_tool_call')
   if ((wm.dataImport || 0) >= 1) add('web_import_data')
@@ -279,6 +303,16 @@ export function evaluate(state) {
   if ((wm.aiCard || 0) >= 1) add('web_ai_card')
   if ((wm.aiSummary || 0) >= 1) add('web_ai_summary')
   if ((wm.musicPlay || 0) >= 1) add('web_music_first')
+  if ((wm.musicPlay || 0) >= 10) add('web_music_ten')
+  // 记账 / 相册 / Steam：直接由当前数据派生，无需额外计数器
+  const lc = ledgerCount(s)
+  if (lc >= 1) add('web_ledger_first')
+  if (lc >= 10) add('web_ledger_ten')
+  if (customBookCount(s) >= 1) add('web_ledger_book')
+  const pc = n(live(s, 'photos'))
+  if (pc >= 1) add('web_photo_first')
+  if (pc >= 10) add('web_photo_ten')
+  if (steamBound(s)) add('web_steam_bind')
   return set
 }
 

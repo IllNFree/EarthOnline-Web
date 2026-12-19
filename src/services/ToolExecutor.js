@@ -24,8 +24,18 @@ export const TOOL_SCHEMAS = {
   add_location: {
     description: '添加一个足迹坐标',
     parameters: { name: 'string', lat: 'number', lng: 'number', note: 'string', date: 'YYYY-MM-DD' }
+  },
+  add_collection: {
+    description: '把图书 / 影视 / 动漫 / 音乐 / 游戏加入书库或媒体库',
+    parameters: { title: 'string', kind: '图书|电影|电视剧|动漫|音乐|游戏', status: 'string', creator: 'string', year: 'string', rating: 'number', genres: 'string[]', lists: 'string[]', cover: 'string', url: 'string' }
+  },
+  update_collection: {
+    description: '更新收藏的状态 / 进度 / 评分 / 收藏 / 片单（优先 id，其次按标题模糊匹配）',
+    parameters: { id: 'string', title: 'string', status: 'string', progress: 'number', rating: 'number', favorite: 'boolean', lists: 'string[]', currentEpisode: 'number', currentPage: 'number' }
   }
 }
+
+const LIB_KINDS = ['图书', '电影', '电视剧', '动漫', '音乐', '游戏']
 
 let _instance = null
 export function useToolExecutor() {
@@ -85,6 +95,41 @@ export function useToolExecutor() {
         })
         if (r.ok) dropNode('location', r.entry.id, 'blue')
         return r.ok ? { ok: true, message: '已添加足迹', entity: r.entry } : { ok: false, error: r.error }
+      }
+      case 'add_collection': {
+        const kind = LIB_KINDS.includes(p.kind) ? p.kind : '图书'
+        const status = String(p.status || '').trim() || (kind === '图书' ? '想读' : '想看')
+        const r = store.addCollection({
+          title: p.title || p.name || '未命名收藏',
+          content: p.content || p.note || '',
+          cover: p.cover || '', url: p.url || '', sourceUrl: p.url || '',
+          tags: [kind, status], status,
+          creator: p.creator || p.author || p.director || '',
+          year: p.year ? String(p.year) : '',
+          genres: Array.isArray(p.genres) ? p.genres : (p.genres ? String(p.genres).split(/[、,/]/) : []),
+          rating: p.rating !== undefined && p.rating !== null && p.rating !== '' ? Number(p.rating) : null,
+          lists: Array.isArray(p.lists) ? p.lists : (p.lists ? String(p.lists).split(/[、,/]/) : []),
+          totalPages: p.totalPages || null, totalEpisodes: p.totalEpisodes || null,
+          platform: p.platform || ''
+        })
+        if (r.ok) dropNode('collection', r.collection.id, 'amber')
+        return r.ok ? { ok: true, message: '已加入' + (kind === '图书' ? '书库' : '媒体库') + '：' + r.collection.title, entity: r.collection } : { ok: false, error: r.error }
+      }
+      case 'update_collection': {
+        const list = store.live?.collections || []
+        let rec = p.id ? list.find((x) => x.id === p.id) : null
+        if (!rec && p.title) {
+          const q = String(p.title).trim().toLowerCase()
+          rec = list.find((x) => String(x.title || '').toLowerCase() === q) || list.find((x) => String(x.title || '').toLowerCase().includes(q))
+        }
+        if (!rec) return { ok: false, error: '未找到对应收藏：' + (p.title || p.id || '') }
+        const patch = {}
+        ;['status', 'progress', 'rating', 'favorite', 'lists', 'currentEpisode', 'currentPage', 'totalPages', 'totalEpisodes', 'creator', 'year', 'notes'].forEach((k) => {
+          if (p[k] !== undefined) patch[k] = p[k]
+        })
+        if (patch.status === '看完' || patch.status === '读完') patch.status = patch.status === '读完' ? '已读' : '看过'
+        const r = store.updateCollection(rec.id, patch)
+        return r && r.ok ? { ok: true, message: '已更新：' + rec.title, entity: r.data } : { ok: false, error: (r && r.error) || '更新失败' }
       }
       default:
         return { ok: false, error: '未知工具：' + name }

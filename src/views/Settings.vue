@@ -4,13 +4,14 @@ import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { APP_INFO, CHANGELOG, getLifeStats, todayStr, sanitizeState, } from '../lib/model.js'
 import { ACHIEVEMENTS } from '../lib/achievements.js'
-import { downloadBackup, parseBackup, buildBackup } from '../lib/backup.js'
+import { downloadBackup, parseBackup, buildBackup, inspectBackup, formatBackupCounts, BACKUP_FORMAT_VERSION } from '../lib/backup.js'
 import { encryptJson, decryptJson } from '../lib/canvasCrypto.js'
 import { testConnection, pushBackup, pullBackup, mergeBackup, remoteIsNewer, DEFAULT_REMOTE_PATH, loadDavConfig, mergeRemoteSpace } from '../lib/webdav.js'
 import ws from '../space/spaceInstance.js'
 import { loadCloudConfig, saveCloudConfig, cloudRegister, cloudSendCode, cloudVerifyEmail, cloudResetPassword, cloudLogin, cloudLogout, cloudSyncNow, cloudHealth } from '../lib/cloud.js'
 import { importBillToLedger, importMarkdownToNotes } from '../services/DataImporter.js'
 import { exportMarkdown } from '../lib/mdExport.js'
+import { isLocalHost, seedDemoData, clearDemoData } from '../lib/localDemo.js'
 import Icon from '../components/Icon.vue'
 import GlassUploader from '../components/GlassUploader.vue'
 import AvatarCropper from '../components/AvatarCropper.vue'
@@ -18,6 +19,16 @@ import Modal from '../components/GlassBottomSheet.vue'
 import { useDialogStore } from '../stores/dialog.js'
 
 const store = useAppStore()
+// 本地演示数据按钮：仅 localhost 显示（构建后本地 preview 也可用，线上域名不显示）
+const localDemo = isLocalHost()
+async function fillDemo() {
+  const n = await seedDemoData(store)
+  if (!n) store.showToast('各模块已有数据，无需填充')
+}
+async function wipeDemo() {
+  const n = await clearDemoData(store)
+  store.showToast(n ? ('已清除 ' + n + ' 条演示数据') : '没有演示数据')
+}
 const dialog = useDialogStore()
 const $routerPush = useRouter().push
 const theme = ref(store.theme)
@@ -296,6 +307,11 @@ function onWallFile(f) {
   r.readAsDataURL(f)
 }
 function clearWall() { store.setWallpaper(''); store.showToast('已恢复默认背景') }
+const wallOnCanvas = computed(() => store.data.wallpaperOnCanvas !== false)
+function toggleWallOnCanvas() {
+  store.setAppearance({ wallpaperOnCanvas: !wallOnCanvas.value })
+  store.showToast(!wallOnCanvas.value ? '壁纸已应用到画布' : '画布已改用默认背景')
+}
 // 滑块展示的是「透明度」：0% = 完全不透明（实体），100% = 完全透明（看不见）
 // 底层存的是 alpha 不透明度（0=全透明, 1=全实体），两者互补 → 写入时做 1 - x 翻转
 const toAlpha = (transparencyPct) => 1 - transparencyPct / 100
@@ -319,6 +335,11 @@ function setCardTexture(v) {
   store.data.cardTexture = v === 'frost' ? 'frost' : 'glaze'
   store.persist()
   store.showToast(v === 'frost' ? '已切换：磨砂高光' : '已切换：彩色釉面')
+}
+// v3.2.9 修复：模板里绑定了但脚本未定义，点击会报 _ctx.setPhotoFrame is not a function
+function setPhotoFrame(v) {
+  store.setPhotoFrame(!!v)
+  store.showToast(v ? '已开启照片相框' : '已关闭照片相框（无边框直出）')
 }
 
 // ---------- 通知（原「通知中心」整体并入设置，弹窗查看） ----------
@@ -377,7 +398,12 @@ const showSponsor = ref(false)
 const SPONSORS = ['海神唐三', 'Seastar', '清浅', '𝓛𝓾𝓬𝓲𝓯𝓮𝓻', 'Cyou2']
 
 // ---------- 数据 · 备份与同步 ----------
-function exportData() { downloadBackup(store.data); store.showToast('备份已下载') }
+// v3.2.0：导出备份默认去除 AI / Steam 凭据，避免分享备份时泄露 Key；需要保留配置恢复时可勾选
+const exportSecrets = ref(false)
+function exportData() {
+  downloadBackup(store.data, '', { includeSecrets: exportSecrets.value })
+  store.showToast(exportSecrets.value ? '备份已下载（含 AI / Steam 凭据）' : '备份已下载（已去除 AI / Steam 凭据）')
+}
 
 // v2.1.0 终极封板：AES-GCM 加密导出 / 导入（全量数据封装，密码不出本机）
 const encPass = ref('')
@@ -394,9 +420,9 @@ async function exportEncrypted() {
   if (!encPass.value) { store.showToast('请先设置导出密码'); return }
   encBusy.value = true
   try {
-    const text = await encryptJson(buildBackup(store.data), encPass.value)
+    const text = await encryptJson(buildBackup(store.data, { includeSecrets: exportSecrets.value }), encPass.value)
     _downloadText(text, '地球Online-加密备份-' + new Date().toISOString().slice(0, 10) + '.enc.json')
-    store.showToast('加密备份已下载（请牢记密码）')
+    store.showToast(exportSecrets.value ? '加密备份已下载（含凭据，请牢记密码）' : '加密备份已下载（已去除凭据，请牢记密码）')
   } catch (err) { store.showToast('加密导出失败：' + err.message) }
   finally { encBusy.value = false }
 }
@@ -408,10 +434,11 @@ async function onImportEncrypted(e) {
   r.onload = async () => {
     try {
       const obj = await decryptJson(r.result, encPass.value)
-      const st = sanitizeState(parseBackup(obj))
-      const { patch } = mergeBackup(store.data, st)
-      applyMerge(patch, '已按主键合并导入（加密备份）')
-    } catch (err) { store.showToast('解密失败：密码错误或文件损坏') }
+      const info = inspectBackup(obj)
+      importPreview.value = { info, source: obj, encrypted: true }
+    } catch (err) {
+      store.showToast('解密失败：密码错误或文件损坏，未改动任何数据')
+    }
   }
   r.readAsText(f)
   e.target.value = ''
@@ -476,18 +503,45 @@ function applyMerge(patch, tip) {
   store.persist()
   store.showToast(tip)
 }
+// v3.2.8：导入前先校验并弹出预览（版本 / 导出时间 / 条目统计 / 兼容提示），确认后才写入
+const importPreview = ref(null)
+function fmtIso(s) {
+  if (!s) return '未知'
+  try {
+    const d = new Date(s)
+    if (isNaN(d.getTime())) return String(s)
+    return d.toLocaleString('zh-CN', { hour12: false })
+  } catch (e) { return String(s) }
+}
 function onImport(e) {
   const f = e.target.files[0]
   if (!f) return
   const r = new FileReader()
   r.onload = () => {
     try {
-      const st = sanitizeState(parseBackup(r.result))
-      const { patch } = mergeBackup(store.data, st)
-      applyMerge(patch, '已按主键合并导入')
-    } catch (err) { store.showToast('导入失败：' + err.message) }
+      const info = inspectBackup(r.result)
+      importPreview.value = { info, source: r.result, encrypted: false }
+    } catch (err) {
+      store.showToast('导入失败：' + (err.message || err) + '（现有数据未改动）')
+    }
   }
   r.readAsText(f)
+  e.target.value = ''
+}
+function confirmImport() {
+  const pv = importPreview.value
+  if (!pv) return
+  try {
+    // 恢复前自动留一份本地快照，便于回退
+    try { store.snapshotTimeMachine((pv.encrypted ? '加密' : '') + '导入备份前自动快照') } catch (e) { /* 忽略快照失败 */ }
+    const st = sanitizeState(parseBackup(pv.source))
+    const { patch } = mergeBackup(store.data, st)
+    applyMerge(patch, pv.encrypted ? '已按主键合并导入（加密备份）' : '已按主键合并导入')
+  } catch (err) {
+    store.showToast('导入失败：' + (err.message || err) + '（现有数据未改动）')
+  } finally {
+    importPreview.value = null
+  }
 }
 async function davTest() {
   if (!store.requireOnline('测试连接')) return
@@ -521,12 +575,21 @@ async function davPull() {
   davBusy.value = false
   if (!r.ok) { store.setSyncError(r.error || '拉取失败'); davMsg.value = '拉取失败：' + r.error; return }
   const remote = r.payload
+  // v3.2.8：云端备份同样先校验版本与结构，再决定是否合并
+  try {
+    inspectBackup(remote)
+  } catch (err) {
+    const msg = '云端备份校验失败：' + (err.message || err)
+    store.setSyncError(msg); davMsg.value = msg; store.showToast(msg)
+    return
+  }
   if (!remoteIsNewer(remote.exportedAt, store.data.lastSyncAt)) {
     store.setSyncError('')
     davMsg.value = '云端不比本地新，未改动任何数据'
     store.showToast('云端无更新数据')
     return
   }
+  try { store.snapshotTimeMachine('云端同步前自动快照') } catch (e) { /* 忽略快照失败 */ }
   const { patch, added } = mergeBackup(store.data, remote.state)
   applyMerge(patch, '已按主键合并，新增 ' + added + ' 条')
   if (remote.space) mergeRemoteSpace(remote.space, ws)
@@ -648,6 +711,13 @@ async function hardReset() {
               </div>
             </div>
             <div class="field">
+              <label>壁纸应用到画布</label>
+              <div class="row between" style="gap:12px">
+                <div class="muted" style="font-size:12px;line-height:1.5;flex:1;min-width:0">开启后画布透出壁纸；关闭后仅画布（首页与普通空间）使用默认背景，其他页面仍显示壁纸。</div>
+                <button class="switch" :class="{ on: wallOnCanvas }" aria-label="壁纸应用到画布" :aria-pressed="wallOnCanvas" @click="toggleWallOnCanvas"><i></i></button>
+              </div>
+            </div>
+            <div class="field">
               <label>壁纸透明度（{{ wallPct }}%）</label>
               <input type="range" min="0" max="100" step="1" v-model.number="wallPct" @input="pushAppearance" style="width:100%" />
               <div class="muted" style="font-size:12px;margin-top:4px">0% 为完全实体，100% 为彻底透明（看不见壁纸）。</div>
@@ -693,8 +763,8 @@ async function hardReset() {
             <div class="field">
               <label>照片相框</label>
               <div class="row between">
-                <div class="muted" style="font-size:12px;line-height:1.5;flex:1;min-width:0">给画布照片与相册缩略图加白色卡纸相框（默认开启）；关闭则为无边框直出。</div>
-                <button class="switch" :class="{ on: store.data.photoFrame !== false }" aria-label="照片相框" @click="setPhotoFrame(store.data.photoFrame === false)"><i></i></button>
+                <div class="muted" style="font-size:12px;line-height:1.5;flex:1;min-width:0">开启后给画布照片与相册缩略图加白色卡纸相框（默认关闭）；关闭则为无边框直出。</div>
+                <button class="switch" :class="{ on: store.data.photoFrame === true }" aria-label="照片相框" @click="setPhotoFrame(store.data.photoFrame !== true)"><i></i></button>
               </div>
             </div>
           </div>
@@ -768,11 +838,24 @@ async function hardReset() {
                   <div class="st-v">{{ fmtBytes(store.storageInfo.usage) }}<span class="st-n">{{ store.storageInfo.quota ? fmtBytes(store.storageInfo.quota) : '未知' }}</span></div>
                 </div>
               </div>
-              <div class="st-bar"><i :style="{ width: storageUsedPct + '%' }" :class="{ warn: storageUsedPct >= 80 || store.storageInfo.usage >= 4 * 1024 * 1024 }"></i></div>
-              <div v-if="store.storageInfo.usage >= 4 * 1024 * 1024" class="st-tag bad" style="margin-top:8px">
-                存档已接近 4MB 上限，建议导出备份或清理照片/附件
+              <div class="st-bar"><i :style="{ width: storageUsedPct + '%' }" :class="{ warn: storageUsedPct >= 80 || !store.storageInfo.ok }"></i></div>
+              <!-- v3.2.0：不再用写死的「4MB 上限」；按浏览器真实配额占比与写入状态提示 -->
+              <div v-if="!store.storageInfo.ok" class="st-tag bad" style="margin-top:8px">
+                保存失败：{{ store.storageInfo.error || '写入被浏览器拒绝' }}。请先导出备份，再清理照片/附件后重试。
+              </div>
+              <div v-else-if="storageUsedPct >= 80" class="st-tag bad" style="margin-top:8px">
+                浏览器存储配额已用 {{ storageUsedPct }}%，建议导出备份，或到「照片墙」清理不需要的照片/回收站。
+              </div>
+              <div v-else-if="store.storageInfo.quota" class="st-tag good" style="margin-top:8px">
+                存储正常：照片/附件单独存放，不计入主存档体积；当前仅占浏览器配额的 {{ storageUsedPct }}%。
+              </div>
+              <div v-else class="st-tag" style="margin-top:8px">
+                浏览器未提供配额信息；若保存失败会自动在此提示，不会凭 4MB 误报。
               </div>
               <div class="row" style="gap:6px;margin-top:10px">
+                <button class="btn sm ghost" @click="onRefreshStorage">
+                  <Icon name="undo" :size="13" /> 刷新存储
+                </button>
                 <button class="btn sm ghost" @click="onExportMarkdown" :disabled="mdExporting">
                   <Icon name="note" :size="13" /> {{ mdExporting ? '导出中…' : '导出 .md（Obsidian）' }}
                 </button>
@@ -786,14 +869,18 @@ async function hardReset() {
                 <button v-if="!store.storageInfo.persisted" class="chip" @click="onPersistStorage">申请持久化</button>
               </div>
             </div>
-            <div class="row" style="gap:8px;margin:12px 0">
+            <div class="row" style="gap:8px;margin:12px 0 8px">
               <button class="btn" @click="exportData"><Icon name="download" :size="16" /> 导出备份</button>
               <label class="btn ghost"><Icon name="upload" :size="16" /> 导入备份<input type="file" accept="application/json" style="display:none" @change="onImport" /></label>
             </div>
+            <label class="row" style="gap:8px;align-items:flex-start;margin:0 0 10px;font-size:12.5px;line-height:1.6;cursor:pointer">
+              <input v-model="exportSecrets" type="checkbox" style="margin-top:2px;flex:none" />
+              <span>导出时包含 AI / Steam 凭据（默认不含，分享备份不会泄露 API Key；WebDAV 与云同步仍携带完整配置）</span>
+            </label>
             <!-- v2.1.0 终极封板：AES-GCM 全量加密导出 / 导入 -->
             <div class="glass card" style="margin-bottom:12px;padding:12px">
               <div style="font-weight:600;margin-bottom:2px">🔒 加密备份</div>
-              <div class="muted" style="font-size:12px;margin-bottom:10px">全量数据在本地用密码加密后再导出，密码不会上传，请务必牢记。</div>
+              <div class="muted" style="font-size:12px;margin-bottom:10px">全量数据在本地用密码加密后再导出，密码不会上传，请务必牢记；是否包含 AI / Steam 凭据跟随上方开关。</div>
               <div class="field" style="margin-bottom:10px"><label>加密密码</label><input v-model="encPass" type="password" placeholder="设置 / 输入密码" /></div>
               <div class="row" style="gap:8px;flex-wrap:wrap">
                 <button class="btn" :disabled="encBusy" @click="exportEncrypted"><Icon name="lock" :size="15" /> {{ encBusy ? '加密中…' : '导出加密备份' }}</button>
@@ -936,7 +1023,19 @@ async function hardReset() {
             </div>
           </div>
           <div class="glass card" style="margin-top:12px">
-            <div style="font-size:13px;line-height:1.8">地球Online 是一个完全离线运行的个人人生记录应用：没有服务器、没有账号、没有埋点，你的每一条数据都只存在这台设备上。<button class="chip" style="margin-left:4px" @click="$router.push('/privacy')">查看隐私政策</button><button class="chip" style="margin-left:4px" @click="$router.push('/terms')">用户协议与免责声明</button></div>
+            <div style="font-size:13px;line-height:1.8">地球Online 是一个本地优先的个人人生记录应用：没有埋点，数据默认只存在这台设备上；可选登录云账号或配置 WebDAV 实现多端同步，不登录也能完整使用。<button class="chip" style="margin-left:4px" @click="$router.push('/privacy')">查看隐私政策</button><button class="chip" style="margin-left:4px" @click="$router.push('/terms')">用户协议与免责声明</button></div>
+          </div>
+          <div v-if="localDemo" class="glass card" style="margin-top:12px">
+            <div class="row between" style="gap:10px;flex-wrap:wrap">
+              <div style="min-width:180px;flex:1">
+                <div style="font-weight:700">本地演示数据</div>
+                <div class="muted" style="font-size:12px;margin-top:2px">仅 localhost 生效：首次启动自动填充空模块，记录以 demo- 开头，不进备份，可一键清除。</div>
+              </div>
+              <div class="row" style="gap:8px">
+                <button class="btn sm" @click="fillDemo">填充演示数据</button>
+                <button class="btn sm ghost" @click="wipeDemo">清除演示数据</button>
+              </div>
+            </div>
           </div>
           <button class="btn danger" style="width:100%;margin-top:12px" @click="hardReset"><Icon name="trash" :size="16" /> 清空全部数据</button>
         </section>
@@ -1026,6 +1125,29 @@ async function hardReset() {
       </div>
       <button class="btn" style="width:100%" @click="saveProfile"><Icon name="checklist" :size="16" /> 保存</button>
     </Modal>
+
+    <!-- v3.2.8 导入备份预览：校验通过后才允许确认写入 -->
+    <div v-if="importPreview" class="imp-mask" @click.self="importPreview = null">
+      <div class="imp-panel" role="dialog" aria-label="导入备份预览">
+        <div class="imp-title">导入备份预览</div>
+        <div class="imp-rows">
+          <div><span>文件版本</span><b>v{{ importPreview.info.version }}（当前支持 v{{ BACKUP_FORMAT_VERSION }}）</b></div>
+          <div><span>导出时间</span><b>{{ fmtIso(importPreview.info.exportedAt) }}</b></div>
+          <div><span>应用版本</span><b>{{ importPreview.info.appVersion || importPreview.info.app || '—' }}</b></div>
+          <div><span>平台</span><b>{{ importPreview.info.platform || '未知' }}</b></div>
+          <div><span>条目统计</span><b>{{ formatBackupCounts(importPreview.info.counts) }}</b></div>
+          <div v-if="importPreview.encrypted"><span>来源</span><b>加密备份（已解密）</b></div>
+        </div>
+        <div v-if="importPreview.info.warnings.length" class="imp-warn">
+          <div v-for="(w, i) in importPreview.info.warnings" :key="i">· {{ w }}</div>
+        </div>
+        <div class="imp-note">导入采用按主键合并：同一条目以备份为准更新，不会清空现有数据；导入前会自动保存一份本地快照。</div>
+        <div class="imp-actions">
+          <button class="btn ghost" @click="importPreview = null">取消</button>
+          <button class="btn" @click="confirmImport">确认导入</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1052,6 +1174,17 @@ async function hardReset() {
 .log-item:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 2px; }
 .log-list { margin: 6px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.85; }
 .sponsor-qr-lg { width: 168px; height: 168px; border-radius: 18px; object-fit: cover; background: #fff; box-shadow: var(--eo-shadow-soft); }
+/* v3.2.8 导入备份预览弹窗 */
+.imp-mask { position: fixed; inset: 0; z-index: 9700; display: flex; align-items: center; justify-content: center; background: rgba(30, 28, 24, .36); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.imp-panel { width: min(420px, 92vw); max-height: 88vh; overflow-y: auto; background: var(--eo-surface, #FFFDF9); color: var(--eo-ink, #2C2C2C); border: 1px solid var(--eo-glass-border, rgba(44, 44, 44, .1)); border-radius: 20px; padding: 18px; box-shadow: 0 28px 70px -22px rgba(30, 26, 20, .5); display: flex; flex-direction: column; gap: 12px; }
+.imp-title { font-size: 15px; font-weight: 700; }
+.imp-rows { display: flex; flex-direction: column; gap: 7px; }
+.imp-rows > div { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; align-items: baseline; }
+.imp-rows span { color: var(--eo-ink-soft, #86868B); flex: none; }
+.imp-rows b { font-weight: 600; text-align: right; word-break: break-word; }
+.imp-warn { font-size: 12px; line-height: 1.6; color: #A8732B; background: rgba(214, 160, 66, .12); border: 1px solid rgba(214, 160, 66, .25); border-radius: 10px; padding: 8px 10px; }
+.imp-note { font-size: 11.5px; line-height: 1.6; color: var(--eo-ink-soft, #86868B); }
+.imp-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* ===== 模块五（v2.1.0 终极重构）：单页垂直流 + 悬浮锚点导航 ===== */
 /* 顶部预留悬浮锚点条高度（锚点条已 fixed 脱离文档流） */

@@ -9,6 +9,7 @@ import { getCanvasPlayer, getActiveAudioKey, setActiveAudioKey } from '../lib/au
 import { loadPlaylist } from '../lib/meting.js'
 import { useAppStore } from '../stores/app.js'
 import { usePreview } from '../stores/preview.js'
+import { countdownFor, registerCountdown, timerState, pomoRemainSec } from '../lib/globalTimers.js'
 import Icon from './Icon.vue'
 import MarkdownView from './MarkdownView.vue'
 import GlassBottomSheet from './GlassBottomSheet.vue'
@@ -327,19 +328,29 @@ function addTrack(track) {
     qqUrl: track.qqUrl || null
   })
 }
-// 与「收藏」打通：把当前曲目存进收藏库（标题 / 平台链接 / 封面）
+// 与「收藏 / 媒体库」打通：把当前曲目存进收藏（标题 / 平台链接 / 封面 / 在线音频地址）
 function saveToCollection() {
   const t = trackList.value[activeIndex.value] || {}
   const title = (t.title || '').trim() || '未命名音乐'
+  const isDirect = /^https?:/i.test(String(t.src || '')) && !/music\.163\.com/i.test(String(t.src || ''))
   const url = t.qqUrl || (t.songId ? 'https://music.163.com/song?id=' + t.songId : (t.src && /^https?:/.test(t.src) ? t.src : ''))
-  const platform = t.source === 'qq' ? 'QQ 音乐' : t.source === 'netease' ? '网易云音乐' : '本地音频'
-  const r = store.addCollection({ title, content: '来自画布音乐卡片 · ' + platform, category: '音乐', url, cover: t.cover || '' })
+  const platform = t.source === 'qq' ? 'QQ 音乐' : t.source === 'netease' ? '网易云音乐' : (t.source === 'collection' ? '在线音乐' : '本地音频')
+  const r = store.addCollection({
+    title, content: '来自画布音乐卡片 · ' + platform, category: '音乐', url, cover: t.cover || '',
+    tags: ['音乐', '想看'], creator: t.artist || '', platform: platform === '本地音频' ? '' : platform,
+    audioUrl: isDirect ? t.src : '', audioSource: isDirect ? (t.source === 'collection' ? '在线音乐' : platform) : '', audioPreview: false
+  })
   if (r && r.ok === false) { store.showToast(r.error || '收藏失败'); return }
-  store.showToast('已收藏到「收藏」')
+  store.showToast('已存入媒体库 · 音乐')
 }
-// ---- 收藏联动：把收藏里带音频链接的条目加入歌单 ----
-function resolveCollectionAudio(url) {
-  const u = String(url || '')
+// ---- 收藏 / 媒体库联动：优先读取音乐条目的 audioUrl（Audius / iTunes 等），再兼容旧收藏的音频链接 ----
+function resolveCollectionAudio(rec) {
+  if (rec && typeof rec === 'object') {
+    const au = String(rec.audioUrl || '').trim()
+    if (au) return au
+    return resolveCollectionAudio(rec.url)
+  }
+  const u = String(rec || '').trim()
   if (!u) return ''
   const idm = u.match(/(?:id=|song\/)(\d{4,})/)
   if (/music\.163\.com/i.test(u) && idm) return 'https://music.163.com/song/media/outer/url?id=' + idm[1] + '.mp3'
@@ -347,11 +358,16 @@ function resolveCollectionAudio(url) {
   return ''
 }
 const favTracks = computed(() => (store.live.collections || [])
-  .map((c) => ({ ...c, playUrl: resolveCollectionAudio(c.url) }))
+  .map((c) => ({ ...c, playUrl: resolveCollectionAudio(c) }))
   .filter((c) => c.playUrl))
 function addFromCollection(c) {
   if (!c || !c.playUrl) { store.showToast('该收藏没有可播放的音频链接'); return }
-  addTrack({ title: c.title || '收藏曲目', src: c.playUrl, source: 'collection', format: formatOf({ src: c.playUrl }), cover: c.cover || '' })
+  addTrack({
+    title: c.title || '收藏曲目', src: c.playUrl, source: 'collection',
+    format: c.audioPreview ? 'm4a' : formatOf({ src: c.playUrl }),
+    cover: c.cover || '', artist: c.creator || '',
+    audioPreview: !!c.audioPreview, audioSource: c.audioSource || ''
+  })
   store.showToast('已加入歌单：' + (c.title || '收藏曲目'))
 }
 function importAudioFile(f) {
@@ -397,17 +413,15 @@ const photoSrc = computed(() => {
   const p = (store.live.photos || []).find((x) => x.id === pid)
   return (p && p.dataUrl) || ''
 })
-const ephemeralSrc = ref('')
-const imgSrc = computed(() => ephemeralSrc.value || d.value.src || photoSrc.value)
-// 仅本次会话显示：不写相册、不写画布存档，刷新即失效（手机端不落库的唯一可行形态）
-function tempImageFile(f) {
-  if (!f || !f.type || !/^image\//.test(f.type)) return
-  if (ephemeralSrc.value) { try { URL.revokeObjectURL(ephemeralSrc.value) } catch (e) { /* ignore */ } }
-  ephemeralSrc.value = URL.createObjectURL(f)
-  imgBroken.value = false
-  store.showToast('仅本次显示，未写入相册或画布存档')
-}
+const imgSrc = computed(() => d.value.src || photoSrc.value)
+// 一律持久化：原图存相册（IndexedDB），卡片只引用 photoId；不再提供「仅本次显示」的临时入口
 const imgMissing = computed(() => !!d.value.photoId && !photoSrc.value && !d.value.src)
+const imgCaption = computed(() => {
+  const n = String(d.value.name || '').replace(/\.[^.]+$/, '').trim()
+  if (n) return n
+  const t = String(props.node.title || '').trim()
+  return t && t !== '图片卡片' ? t : ''
+})
 function importImageFile(f) {
   if (!f) return
   if (f.type && !/^image\//.test(f.type)) { store.showToast('请选择图片文件'); return }
@@ -458,6 +472,12 @@ onMounted(() => {
   if (kind.value === 'clock') {
     timer = setInterval(() => { now.value = Date.now() }, 1000)
     loadLunar()
+    // v3.2.8：把卡片里保存的倒计时同步到全局计时服务，刷新后继续运行
+    if (props.node && !countdownFor(props.node.id)) {
+      const dd = props.node.cardData || {}
+      const at = Number(dd.countdownAt) || 0
+      if (at > 0) registerCountdown({ nodeId: props.node.id, title: props.node.title || '倒计时', at, total: Number(dd.countdownTotal) || at })
+    }
   }
   if (kind.value === 'audio') {
     // 恢复用户自己填过的歌单 ID（只存 ID，曲目仍走 6 小时缓存）
@@ -495,6 +515,32 @@ const clockHms = computed(() => {
 const clockDateCn = computed(() => {
   const dt = new Date(now.value)
   return dt.getFullYear() + ' 年 ' + (dt.getMonth() + 1) + ' 月 ' + dt.getDate() + ' 日 星期' + ['日', '一', '二', '三', '四', '五', '六'][dt.getDay()]
+})
+// v3.2.8 画布时间卡直接显示运行中的倒计时 / 番茄钟（来自全局计时服务）
+const cdEntry = computed(() => {
+  void timerState.now
+  return props.node ? countdownFor(props.node.id) : null
+})
+const cdMs = computed(() => {
+  void timerState.now
+  const e = cdEntry.value
+  if (!e || !e.at || e.paused) return 0
+  return Math.max(0, e.at - timerState.now)
+})
+const cdRunning = computed(() => !!cdEntry.value && cdEntry.value.at > 0 && !cdEntry.value.paused && cdMs.value > 0)
+const cdText = computed(() => {
+  const s = Math.floor(cdMs.value / 1000)
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60
+  return (h ? h + ':' + p2(m) : m) + ':' + p2(ss)
+})
+const pomoRunning = computed(() => {
+  void timerState.now
+  return timerState.pomo.running
+})
+const pomoCardText = computed(() => {
+  void timerState.now
+  const s = pomoRemainSec()
+  return p2(Math.floor(s / 60)) + ':' + p2(s % 60)
 })
 // 农历：按天缓存，接口失败或被限流时静默隐藏（不拼 undefined）
 const lunarText = ref('')
@@ -587,7 +633,9 @@ function goPlayer() {
     format: formatOf(t),
     cover: t.cover || '',
     lrc: t.lrc || '',
-    source: t.source || ''
+    source: t.source || '',
+    preview: !!(t.audioPreview || t.preview || t.audioSource === 'iTunes'),
+    url: t.qqUrl || (t.songId ? 'https://music.163.com/song?id=' + t.songId : (/^https?:/i.test(String(t.src || '')) ? t.src : ''))
   }))
   const startIndex = Math.max(0, Math.min(tracks.length - 1, activeIndex.value))
   try {
@@ -632,6 +680,8 @@ function clearPlaylist() {
 }
 function openList() { listOpen.value = true; favOpen.value = false }
 function openFav() { favOpen.value = true; listOpen.value = false }
+// v3.2.11：画布双击音乐卡时由 SpaceCanvas 调用，直接进入播放页（与卡片「播放页」按钮同一入口）
+defineExpose({ goPlayer })
 </script>
 
 <template>
@@ -639,15 +689,16 @@ function openFav() { favOpen.value = true; listOpen.value = false }
     <!-- 记录卡：单条任务 / 待办 / 物品 / 收藏 / 记账，点击打开就地预览 -->
     <div v-if="kind === 'entity'" class="cb-entity" @click.stop="openEntityPreview">
       <template v-if="entityRec">
-        <span class="cb-entity__ico"><Icon :name="entityInfo.icon" :size="17" /></span>
-        <div class="cb-entity__main">
-          <span class="cb-entity__t">{{ entityInfo.title }}</span>
-          <span class="cb-entity__s">{{ entityInfo.sub }}</span>
-          <span v-if="entityInfo.tags.length" class="cb-entity__tags">
-            <i v-for="t in entityInfo.tags.slice(0, 4)" :key="t">{{ t }}</i>
-          </span>
+        <div class="cb-entity__head">
+          <span class="cb-entity__ico"><Icon :name="entityInfo.icon" :size="14" /></span>
+          <span class="cb-entity__kind">{{ entityInfo.kindLabel || '记录' }}</span>
+          <span class="cb-entity__open">查看 <Icon name="chevron-right" :size="11" /></span>
         </div>
-        <span v-if="entityInfo.kindLabel" class="cb-entity__kind">{{ entityInfo.kindLabel }}</span>
+        <div class="cb-entity__t">{{ entityInfo.title }}</div>
+        <div class="cb-entity__s">{{ entityInfo.sub }}</div>
+        <div v-if="entityInfo.tags.length" class="cb-entity__tags">
+          <i v-for="t in entityInfo.tags.slice(0, 4)" :key="t">{{ t }}</i>
+        </div>
       </template>
       <div v-else class="cb-entity__empty">
         <Icon name="trash" :size="18" />
@@ -656,8 +707,8 @@ function openFav() { favOpen.value = true; listOpen.value = false }
     </div>
 
     <!-- 便利贴卡片 -->
-    <div v-else-if="kind === 'note'" class="cb-text">
-      <div class="cb-md"><MarkdownView :text="d.markdown || d.text || '…'" /></div>
+    <div v-else-if="kind === 'note'" class="cb-text cb-note-md">
+      <MarkdownView :text="d.markdown || d.text || '…'" />
     </div>
 
     <!-- 时钟：日期顶 / 24h 超大时间（双圆点冒号）/ 农历底（参考 ClockCard） -->
@@ -671,40 +722,43 @@ function openFav() { favOpen.value = true; listOpen.value = false }
         <span class="cb-clock__t">{{ clockHms[2] }}</span>
       </div>
       <span v-if="lunarText" class="cb-clock__lunar">{{ lunarText }}</span>
+      <div v-if="cdRunning || pomoRunning" class="cb-clock__timer">
+        <span v-if="cdRunning">⏱ {{ cdText }}</span>
+        <span v-if="pomoRunning">🍅 {{ pomoCardText }}</span>
+      </div>
     </div>
 
-    <!-- 文档卡：整篇长文，卡片内滚动阅读 -->
+    <!-- 文档卡：眉标 + 标题 + 正文，整篇长文在卡片内滚动阅读 -->
     <div v-else-if="kind === 'doc'" class="cb-doc">
       <div class="cb-doc__head">
-        <span class="cb-doc__t">{{ docTitle }}</span>
+        <span class="cb-doc__eyebrow"><i></i>文档<span class="cb-doc__n">{{ docBody ? docBody.length + ' 字' : '空' }}</span></span>
         <button class="cb-doc__bind" :title="d.noteId ? '已绑定笔记，点击更换' : '绑定笔记后可参与关联与连线'"
           @pointerdown.stop @click.stop="bindOpen = true">{{ d.noteId ? '已绑笔记' : '绑定笔记' }}</button>
-        <span class="cb-doc__n">{{ docBody ? docBody.length + ' 字' : '空' }}</span>
       </div>
-      <div v-if="docBody" class="cb-doc__body" @wheel.stop>{{ docBody }}</div>
+      <div class="cb-doc__title">{{ docTitle }}</div>
+      <div v-if="docBody" class="cb-doc__body" @wheel.stop><MarkdownView :text="docBody" /></div>
       <div v-else class="cb-doc__empty">
-        <Icon name="file" :size="22" />
-        <span>双击卡片放大编辑正文</span>
+        <span class="cb-doc__empty-ico"><Icon name="file" :size="20" /></span>
+        <b>还没有正文</b>
+        <span>双击卡片放大编辑</span>
       </div>
     </div>
 
-    <!-- 图片卡：单张图片，点击看大图，可拖入替换 -->
+    <!-- 图片卡：单张图片，点击看大图，可拖入替换；上传/拖入均存入相册持久化 -->
     <div v-else-if="kind === 'image'" class="cb-img" @dragover.prevent.stop @drop.prevent.stop="onImageDrop">
       <template v-if="imgSrc && !imgBroken">
         <img class="cb-img__el" :src="imgSrc" :style="{ objectFit: d.fit || 'cover' }" draggable="false"
           @click.stop="imgView = true" @error="imgBroken = true" />
+        <div v-if="imgCaption" class="cb-img__cap"><span>{{ imgCaption }}</span></div>
         <label class="cb-img__btn" title="更换图片" @pointerdown.stop @click.stop>
           <Icon name="upload" :size="13" />
           <input type="file" accept="image/*" style="display: none" @change="onImageFile" />
         </label>
-        <label class="cb-img__btn" style="right:46px;left:auto" title="仅本次显示（不入库、不占存储）" @pointerdown.stop @click.stop>
-          <span style="font-size:10px;font-weight:700">临时</span>
-          <input type="file" accept="image/*" style="display: none" @change="e => tempImageFile(e.target.files && e.target.files[0])" />
-        </label>
       </template>
       <label v-else class="cb-img__empty" @pointerdown.stop @click.stop>
-        <Icon name="image" :size="24" />
-        <span>{{ imgMissing ? '图片已删除，点击更换' : (imgBroken ? '图片加载失败，点击更换' : '点击上传，或把图片拖进来') }}</span>
+        <span class="cb-img__empty-ico"><Icon name="image" :size="22" /></span>
+        <b>{{ imgMissing || imgBroken ? '图片不可用，点击更换' : '把图片拖进来，或点击上传' }}</b>
+        <span>原图存入相册，随备份保存</span>
         <input type="file" accept="image/*" style="display: none" @change="onImageFile" />
       </label>
     </div>
@@ -802,7 +856,7 @@ function openFav() { favOpen.value = true; listOpen.value = false }
               <Icon name="upload" :size="12" />
               <input type="file" accept="audio/*" multiple style="display: none" @change="onAudioFiles" />
             </label>
-            <button class="cb-audio__pact" @click="openFav">收藏夹</button>
+            <button class="cb-audio__pact" @click="openFav">媒体库</button>
             <button class="cb-audio__pact" @click="saveToCollection">存收藏</button>
           </div>
           <div class="cb-audio__ne">
@@ -812,13 +866,14 @@ function openFav() { favOpen.value = true; listOpen.value = false }
         </div>
       </GlassBottomSheet>
 
-      <GlassBottomSheet :show="favOpen" title="从收藏添加" @close="favOpen = false">
+      <GlassBottomSheet :show="favOpen" title="从媒体库添加音乐" @close="favOpen = false">
         <div class="cb-panel" @wheel.stop>
-          <div v-if="!favTracks.length" class="cb-audio__pempty">收藏里没有带音频链接的条目</div>
+          <div v-if="!favTracks.length" class="cb-audio__pempty">媒体库里还没有可播放的音乐条目<br />先到媒体库「在线添加 → 音乐」找一首</div>
           <div v-else class="cb-panel__list">
             <button v-for="c in favTracks" :key="c.id" class="cb-audio__fav" @click="addFromCollection(c)">
-              <Icon name="star" :size="11" />
+              <Icon :name="c.audioPreview ? 'play' : 'music'" :size="11" />
               <span>{{ c.title || '未命名收藏' }}</span>
+              <i v-if="c.audioPreview || c.audioSource === 'iTunes'" class="cb-audio__tag">试听</i>
             </button>
           </div>
           <div class="cb-audio__pacts">
@@ -855,9 +910,27 @@ function openFav() { favOpen.value = true; listOpen.value = false }
 <style scoped>
 .cb { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--ink, #2C2C2C); }
 .cb-text { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; }
-.cb-md { white-space: pre-wrap; line-height: 1.5; font-size: clamp(10.5px, 3cqw, 14px); color: var(--ink-2, #86868B); }
-.cb-md :deep(.md) { font-size: clamp(10.5px, 3cqw, 14px); line-height: 1.5; color: var(--ink-2, #86868B); }
-.cb-md :deep(h1), .cb-md :deep(h2), .cb-md :deep(h3) { font-size: 13px; margin: 2px 0 6px; }
+.cb-text::-webkit-scrollbar { width: 4px; }
+.cb-text::-webkit-scrollbar-thumb { background: rgba(44, 44, 44, .14); border-radius: 99px; }
+.cb-note-md > :deep(.md) { font-size: clamp(11px, 3.1cqw, 13.5px); line-height: 1.72; color: var(--ink-2, #4A3F26); }
+.cb-note-md :deep(.md p) { margin: 0 0 .55em; }
+.cb-note-md :deep(.md p:last-child) { margin-bottom: 0; }
+.cb-note-md :deep(.md h1) { font-size: 1.34em; line-height: 1.3; margin: 0 0 .5em; font-weight: 750; letter-spacing: -.01em; color: var(--ink, #3D3420); }
+.cb-note-md :deep(.md h2) { font-size: 1.16em; line-height: 1.35; margin: .75em 0 .4em; font-weight: 720; color: var(--ink, #3D3420); }
+.cb-note-md :deep(.md h3) { font-size: 1.04em; line-height: 1.4; margin: .7em 0 .35em; font-weight: 700; color: var(--ink, #3D3420); }
+.cb-note-md :deep(.md h1:first-child), .cb-note-md :deep(.md h2:first-child), .cb-note-md :deep(.md h3:first-child) { margin-top: 0; }
+.cb-note-md :deep(.md ul), .cb-note-md :deep(.md ol) { margin: 0 0 .55em; padding-left: 1.25em; }
+.cb-note-md :deep(.md li) { margin: .16em 0; }
+.cb-note-md :deep(.md li::marker) { color: var(--accent, #B4863A); }
+.cb-note-md :deep(.md blockquote) { margin: .5em 0; padding: .2em .7em; border-left: 2.5px solid color-mix(in srgb, var(--accent, #E8B86D) 62%, transparent); background: rgba(255, 255, 255, .28); border-radius: 0 8px 8px 0; color: var(--ink-2, #4E4430); }
+.cb-note-md :deep(.md code) { font-size: .92em; padding: 1px 5px; border-radius: 5px; background: rgba(44, 44, 44, .07); }
+.cb-note-md :deep(.md pre) { margin: .5em 0; padding: 8px 10px; border-radius: 9px; background: rgba(44, 44, 44, .06); font-size: .9em; overflow-x: auto; }
+.cb-note-md :deep(.md pre code) { background: none; padding: 0; }
+.cb-note-md :deep(.md hr) { border: 0; height: 1px; background: rgba(44, 44, 44, .12); margin: .8em 0; }
+.cb-note-md :deep(.md strong) { font-weight: 700; color: var(--ink, #3D3420); }
+.cb-note-md :deep(.md a) { color: var(--eo-primary-deep, #B4662F); text-decoration: underline; text-underline-offset: 2px; }
+.cb-note-md :deep(.md table) { width: 100%; border-collapse: collapse; font-size: .94em; margin: .4em 0; }
+.cb-note-md :deep(.md th), .cb-note-md :deep(.md td) { border-bottom: 1px solid rgba(44, 44, 44, .12); padding: 4px 6px; text-align: left; }
 
 /* ---- 时钟：日期顶 / 超大 24h 时间 + 双圆点冒号 / 农历底 ---- */
 .cb-clock {
@@ -898,6 +971,14 @@ function openFav() { favOpen.value = true; listOpen.value = false }
   color: var(--cb-ink-2, rgba(60, 60, 62, .55)); font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
+.cb-clock__timer {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+  display: flex; gap: 8px; align-items: center;
+  padding: 2px 9px; border-radius: 999px;
+  background: rgba(44, 44, 44, .72); color: #FFFDF8;
+  font-size: clamp(9px, 2.8cqw, 11.5px); font-weight: 700; font-variant-numeric: tabular-nums;
+  white-space: nowrap; pointer-events: none;
+}
 
 .cb-doc__bind { flex: none; font-size: 10px; font-weight: 700; color: var(--eo-ink-soft); background: var(--eo-chip); border: 1px solid var(--eo-glass-border); border-radius: 999px; padding: 2px 7px; cursor: pointer; }
 .cb-doc__bind:hover { color: var(--eo-ink); background: rgba(44,44,44,.1); }
@@ -909,37 +990,70 @@ function openFav() { favOpen.value = true; listOpen.value = false }
 .cb-bind__item:hover { background: var(--eo-chip); }
 .cb-bind__empty { font-size: 12px; color: var(--eo-ink-soft); }
 
-/* ---- 文档卡 ---- */
-.cb-doc { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
-.cb-doc__head { display: flex; align-items: baseline; gap: 8px; flex: none; }
-.cb-doc__t { font-size: 14px; font-weight: 700; color: #2C2C2C; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cb-doc__n { margin-left: auto; flex: none; font-size: 10.5px; color: #8C8880; font-variant-numeric: tabular-nums; }
+/* ---- 文档卡：眉标 → 标题 → 正文 三段层次 ---- */
+.cb-doc { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 7px; container-type: inline-size; }
+.cb-doc__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; }
+.cb-doc__eyebrow { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 700; letter-spacing: .08em; color: var(--ink-3, #6E6A62); text-transform: uppercase; }
+.cb-doc__eyebrow i { display: block; width: 5px; height: 5px; border-radius: 50%; background: var(--accent, #E8B86D); }
+.cb-doc__n { flex: none; font-weight: 500; letter-spacing: 0; font-size: 10.5px; color: var(--ink-3, #736F67); font-variant-numeric: tabular-nums; }
+.cb-doc__bind { flex: none; font-size: 10px; font-weight: 700; color: var(--eo-ink-soft); background: var(--eo-chip); border: 1px solid var(--eo-glass-border); border-radius: 999px; padding: 2px 8px; cursor: pointer; min-height: 22px; }
+.cb-doc__bind:hover { color: var(--eo-ink); background: rgba(44,44,44,.1); }
+.cb-doc__title { flex: none; font-size: clamp(14px, 4.2cqw, 17px); font-weight: 750; line-height: 1.35; letter-spacing: -.01em; color: var(--ink, #2C2C2C); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cb-doc__body {
-  flex: 1; min-height: 0; overflow: auto; white-space: pre-wrap; word-break: break-word;
-  font-size: 13px; line-height: 1.72; color: #4A4844; cursor: auto;
+  flex: 1; min-height: 0; overflow: auto; word-break: break-word; cursor: auto;
+  padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--ink, #2C2C2C) 9%, transparent);
   padding-right: 2px; overscroll-behavior: contain;
 }
 .cb-doc__body::-webkit-scrollbar { width: 5px; }
 .cb-doc__body::-webkit-scrollbar-thumb { background: rgba(44, 44, 44, .18); border-radius: 99px; }
+.cb-doc__body :deep(.md) { font-size: 13px; line-height: 1.72; color: var(--ink-2, #4A4844); }
+.cb-doc__body :deep(.md p) { margin: 0 0 .6em; }
+.cb-doc__body :deep(.md p:last-child) { margin-bottom: 0; }
+.cb-doc__body :deep(.md h1) { font-size: 17px; font-weight: 750; margin: .7em 0 .4em; color: var(--ink, #2C2C2C); line-height: 1.35; }
+.cb-doc__body :deep(.md h2) { font-size: 15px; font-weight: 720; margin: .8em 0 .35em; color: var(--ink, #2C2C2C); line-height: 1.4; }
+.cb-doc__body :deep(.md h3) { font-size: 13.5px; font-weight: 700; margin: .75em 0 .3em; color: var(--ink, #2C2C2C); }
+.cb-doc__body :deep(.md h1:first-child), .cb-doc__body :deep(.md h2:first-child), .cb-doc__body :deep(.md h3:first-child) { margin-top: 0; }
+.cb-doc__body :deep(.md ul), .cb-doc__body :deep(.md ol) { margin: 0 0 .6em; padding-left: 1.3em; }
+.cb-doc__body :deep(.md li) { margin: .18em 0; }
+.cb-doc__body :deep(.md blockquote) { margin: .5em 0; padding: .25em .75em; border-left: 2.5px solid color-mix(in srgb, var(--accent, #E8B86D) 62%, transparent); background: rgba(44, 44, 44, .03); border-radius: 0 8px 8px 0; color: var(--ink-2, #504D48); }
+.cb-doc__body :deep(.md code) { font-size: .92em; padding: 1px 5px; border-radius: 5px; background: rgba(44, 44, 44, .07); }
+.cb-doc__body :deep(.md pre) { margin: .5em 0; padding: 8px 10px; border-radius: 9px; background: rgba(44, 44, 44, .06); overflow-x: auto; }
+.cb-doc__body :deep(.md pre code) { background: none; padding: 0; }
+.cb-doc__body :deep(.md hr) { border: 0; height: 1px; background: rgba(44, 44, 44, .12); margin: .8em 0; }
+.cb-doc__body :deep(.md a) { color: var(--eo-primary-deep, #B4662F); text-decoration: underline; text-underline-offset: 2px; }
+.cb-doc__body :deep(.md strong) { font-weight: 700; color: var(--ink, #2C2C2C); }
 .cb-doc__empty {
-  flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-  color: #9A958C; font-size: 12px; text-align: center; padding: 0 12px; line-height: 1.6;
+  flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  color: #9A958C; font-size: 11.5px; text-align: center; padding: 0 12px; line-height: 1.6;
+  border-top: 1px dashed rgba(44, 44, 44, .1); margin-top: 4px;
 }
+.cb-doc__empty b { font-size: 12.5px; font-weight: 650; color: var(--ink-2, #504D48); }
+.cb-doc__empty-ico { width: 36px; height: 36px; border-radius: 11px; display: flex; align-items: center; justify-content: center; background: rgba(44, 44, 44, .05); margin-bottom: 3px; }
 
 /* ---- 图片卡：白边相纸（卡片容器已是白底 + 7px 内边距，这里只负责内侧圆角） ---- */
-.cb-img { position: relative; height: 100%; min-height: 0; border-radius: 8px; overflow: hidden; background: #fff; }
+.cb-img { position: relative; height: 100%; min-height: 0; border-radius: 8px; overflow: hidden; background: #F5F3EE; }
 .cb-img__el { display: block; width: 100%; height: 100%; cursor: zoom-in; }
+.cb-img__cap {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 10px 8px; pointer-events: none;
+  background: linear-gradient(180deg, rgba(20, 18, 15, 0), rgba(20, 18, 15, .56));
+  opacity: 0; transition: opacity .18s ease;
+}
+.cb-img__cap span { display: block; font-size: 11.5px; font-weight: 600; color: #FFFDF8; letter-spacing: .01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cb-img__btn {
-  position: absolute; right: 6px; bottom: 6px; width: 26px; height: 26px; border-radius: 50%;
+  position: absolute; right: 8px; top: 8px; width: 26px; height: 26px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
-  background: rgba(44, 44, 44, .55); color: #fff; opacity: 0; transition: opacity .15s ease;
+  background: rgba(28, 26, 24, .58); color: #fff; opacity: 0; transition: opacity .15s ease, transform .15s ease;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
 }
-.cb-img:hover .cb-img__btn { opacity: 1; }
+.cb-img__btn:hover { transform: translateY(-1px); }
+.cb-img:hover .cb-img__btn, .cb-img:hover .cb-img__cap { opacity: 1; }
 .cb-img__empty {
-  height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-  color: #9A958C; font-size: 12px; cursor: pointer; text-align: center; padding: 0 14px; line-height: 1.6;
+  height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  color: #9A958C; font-size: 11.5px; cursor: pointer; text-align: center; padding: 0 16px; line-height: 1.6;
 }
-@media (hover: none) { .cb-img__btn { opacity: 1; } }
+.cb-img__empty b { font-size: 12.5px; font-weight: 650; color: #6B6862; }
+.cb-img__empty-ico { width: 38px; height: 38px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: rgba(44, 44, 44, .05); margin-bottom: 4px; color: #8A867E; }
+@media (hover: none) { .cb-img__btn, .cb-img__cap { opacity: 1; } }
 
 /* ---- 音乐卡（固定红底，参考图 1/3） ---- */
 .cb-audio {
@@ -1084,7 +1198,8 @@ function openFav() { favOpen.value = true; listOpen.value = false }
   background: rgba(44, 44, 44, .05); color: var(--eo-ink, #2C2C2C); font-size: 12px; text-align: left; cursor: pointer;
 }
 .cb-audio__fav:hover { background: rgba(44, 44, 44, .12); }
-.cb-audio__fav span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cb-audio__fav span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cb-audio__tag { flex: none; font-style: normal; font-size: 10px; line-height: 1; padding: 3px 6px; border-radius: 99px; background: rgba(44, 44, 44, .10); color: var(--eo-ink-soft, #86868B); }
 
 /* 图片大图预览 */
 .cb-lightbox {
@@ -1098,19 +1213,30 @@ function openFav() { favOpen.value = true; listOpen.value = false }
   display: flex; align-items: center; justify-content: center;
 }
 .cb-lightbox__x:hover { background: rgba(255, 255, 255, .28); }
-/* ---- 记录卡（单条业务记录） ---- */
-.cb-entity { display: flex; align-items: flex-start; gap: 10px; padding: 14px; height: 100%; box-sizing: border-box; overflow: auto; cursor: pointer; }
+/* ---- 记录卡（单条业务记录）：眉标（图标+类型+查看）→ 标题 → 副信息 → 标签 ---- */
+.cb-entity { display: flex; flex-direction: column; align-items: stretch; gap: 5px; height: 100%; box-sizing: border-box; overflow: auto; cursor: pointer; container-type: inline-size; }
+.cb-entity::-webkit-scrollbar { width: 4px; }
+.cb-entity::-webkit-scrollbar-thumb { background: rgba(44, 44, 44, .14); border-radius: 99px; }
+.cb-entity__head { display: flex; align-items: center; gap: 6px; flex: none; }
 .cb-entity__ico {
-  width: 30px; height: 30px; border-radius: 9px; flex: none;
+  width: 24px; height: 24px; border-radius: 8px; flex: none;
   display: flex; align-items: center; justify-content: center;
-  background: var(--accent, #E2A94F); color: var(--accent-ink, #fff);
-  box-shadow: 0 2px 8px -5px color-mix(in srgb, var(--accent, #E2A94F) 85%, transparent);
+  background: color-mix(in srgb, var(--accent, #E2A94F) 20%, transparent);
+  color: color-mix(in srgb, var(--accent, #E2A94F) 78%, #2C2C2C);
 }
-.cb-entity__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.cb-entity__t { font-size: 13.5px; font-weight: 700; line-height: 1.35; color: var(--ink, #2C2C2C); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.cb-entity__s { font-size: 10.5px; line-height: 1.4; color: var(--ink-2, #6B6862); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
-.cb-entity__tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
-.cb-entity__tags i { font-style: normal; font-size: 9.5px; line-height: 1.6; padding: 0 7px; border-radius: 99px; background: rgba(0, 0, 0, .06); color: var(--ink-2, #6B6862); }
-.cb-entity__kind { flex: none; font-size: 9.5px; color: var(--ink-3, var(--ink-2, #8A867E)); }
-.cb-entity__empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 100%; font-size: 11px; color: var(--ink-2, #6B6862); }
+.cb-entity__kind { font-size: 10px; font-weight: 700; letter-spacing: .06em; color: var(--ink-3, #6E6A62); }
+.cb-entity__open {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 1px;
+  font-size: 10px; font-weight: 600; color: var(--ink-3, #736F67); opacity: 0; transition: opacity .15s ease;
+}
+.cb-entity:hover .cb-entity__open { opacity: 1; }
+.cb-entity__t {
+  margin-top: 3px; font-size: clamp(14px, 4.4cqw, 16px); font-weight: 750; line-height: 1.38; letter-spacing: -.005em;
+  color: var(--ink, #2C2C2C); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.cb-entity__s { font-size: 11.5px; line-height: 1.5; color: var(--ink-2, #504D48); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.cb-entity__tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+.cb-entity__tags i { font-style: normal; font-size: 9.5px; line-height: 1.7; padding: 0 7px; border-radius: 99px; background: rgba(44, 44, 44, .06); color: var(--ink-2, #504D48); }
+.cb-entity__empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 100%; font-size: 11px; color: var(--ink-2, #504D48); }
+:global([data-theme='dark'] .cb-entity__ico) { background: color-mix(in srgb, var(--accent, #E2A94F) 26%, transparent); color: var(--accent, #E2A94F); }
 </style>

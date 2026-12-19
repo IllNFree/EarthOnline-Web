@@ -119,6 +119,38 @@ export async function decodeQuickIntent(config, text) {
   } catch (e) { return { ok: true, intent: { action: 'none', payload: {} }, raw: r.text } }
 }
 
+// v3.1.1：对话与快捷中枢合并 —— 单一请求内由模型自行判断「普通对话」或「执行动作」
+export function smartSystemPrompt() {
+  const today = new Date()
+  const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][today.getDay()]
+  const dateLine = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')} ${weekday}`
+  return `你是地球Online的 AI 助手。当前日期：${dateLine}。
+你可以直接和用户聊天，也可以帮用户记录生活数据。
+当用户明确想「创建/记录/保存/添加/提醒/记一笔」某条内容、并且能落到以下动作之一时，只输出一行动作标签，不要输出其它文字：
+<ACTION>{"action":"task|memo|item|location|ledger|collection|collection_update","payload":{...}}</ACTION>
+字段说明：
+- task: {"title":"任务标题","note":"备注","category":"main|side|todo","dueDate":"YYYY-MM-DD"}
+- memo: {"title":"笔记标题","markdown":"正文"}
+- item: {"name":"物品名","count":1,"description":"描述","category":"分类"}
+- location: {"name":"地点名","lat":0,"lng":0,"note":"备注","date":"YYYY-MM-DD"}
+- ledger: {"type":"income|expense","amount":0,"category":"分类","note":"备注","date":"YYYY-MM-DD"}
+- collection（加入书库/媒体库）: {"title":"书名或片名","kind":"图书|电影|电视剧|动漫|音乐|游戏","status":"想读|在读|已读|想看|在看|看过|搁置|弃剧","creator":"作者或导演","year":"2020","rating":9,"genres":["科幻"],"lists":["片单"],"cover":"封面URL","url":"来源链接"}
+- collection_update（更新已有收藏）: {"title":"名称（模糊匹配）或 id":"","status":"已读/看过/在看","progress":100,"rating":9,"favorite":true,"lists":["片单"]}
+如果用户只是普通提问、聊天、询问建议，或信息不足无法明确创建，请直接用自然语言正常回答，不要输出 <ACTION> 标签。`
+}
+
+// 解析模型返回的动作标签（兼容纯 JSON 包裹）
+export function parseSmartAction(raw) {
+  const s = String(raw || '')
+  const m = s.match(/<ACTION>\s*([\s\S]*?)\s*<\/ACTION>/i)
+  if (!m) return null
+  try {
+    const intent = JSON.parse(m[1])
+    if (!intent || !intent.action || intent.action === 'none') return null
+    return intent
+  } catch (e) { return null }
+}
+
 // 将意图落到数据（Tool Calling）
 export function applyIntent(state, intent) {
   if (!intent || !intent.action) return { ok: false, error: '无动作' }

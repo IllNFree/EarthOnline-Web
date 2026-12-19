@@ -44,8 +44,8 @@ onActivated(() => store.setQuickAdd(addStickyAtViewport))
   background: #FAF9F6;
   overflow: hidden;
 }
-/* 有自定义壁纸：画布外壳透明，让固定壁纸与遮罩透出 */
-:global([data-has-wallpaper='1'] .home-shell) { background: transparent; }
+/* 有自定义壁纸且应用到画布：画布外壳透明，让固定壁纸与遮罩透出 */
+:global([data-wallpaper-canvas='1'] .home-shell) { background: transparent; }
 @media (min-width: 900px) {
   .home-shell { left: var(--eo-sidebar-w); bottom: 0; }
 }

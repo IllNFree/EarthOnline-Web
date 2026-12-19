@@ -30,3 +30,5 @@ cloudbase/.env.local
 qa/
 icon-candidates/
 cloudflare/.wrangler/
+# 验收截图（本地保留，不随仓库分发）
+screenshots/

@@ -722,7 +722,7 @@ export class SpaceRenderer {
     }
     // 整卡着色：几乎全部卡片都用主题淡彩铺满整张
     let fill = cardFill(color, 0.62)
-    if (n.kind === 'space') fill = cardFill(color, 0.55)
+    if (n.kind === 'space') fill = cardFill(color, 0.72)
     else if (n.cardKind === 'clock') fill = '#33322E'
     // 天气整卡是深色磨砂卡：低缩放下画布占位保持同色，缩放跨越 DOM 阈值时不闪白
     else if (n.kind === 'panel' && n.panelKind === 'weather') fill = '#26262A'
@@ -751,10 +751,13 @@ export class SpaceRenderer {
       return
     }
 
-    // 空间卡片：文件夹视觉；内容随卡片大小等比缩放（放大后不留大片空白）
+    // 空间卡片：独立版式（图标块 + 类型眉标 + 标题 + 摘要 + 进入箭头），随尺寸缩放
+    if (n.kind === 'space' && lod === 2) {
+      this.drawSpaceCard(ctx, n, color, s, hoverLift)
+      ctx.restore()
+      return
+    }
     const sk = n.kind === 'space' ? Math.max(0.75, Math.min(1.5, Math.min(n.w / 240, n.h / 104))) : 1
-    if (n.kind === 'space') this.drawFolderGlyph(ctx, n, color, s, sk)
-
 
     if (lod === 2) {
       const layout = layoutText(n)
@@ -784,16 +787,6 @@ export class SpaceRenderer {
           ty += ln.h || 18
         }
       }
-      // 类型角标
-      if (n.kind === 'space') {
-        ctx.fillStyle = inkSoft()
-        const nfs = Math.round(10 * sk)
-        if (nfs * s >= 5) {
-          ctx.font = '500 ' + nfs + 'px -apple-system, sans-serif'
-          const count = (this.ws.spaces[n.targetSpaceId] && this.ws.spaces[n.targetSpaceId].childIds) || []
-          ctx.fillText('双击进入 · ' + count.length + ' 个子空间', contentLeft, n.y + n.h - 14 * sk)
-        }
-      }
     } else {
       if (13 * s < 6) { ctx.restore(); return }
       ctx.font = '600 13px -apple-system, "PingFang SC", sans-serif'
@@ -816,21 +809,100 @@ export class SpaceRenderer {
     ctx.restore()
   }
 
-  drawFolderGlyph(ctx, n, color, s, sk = 1) {
-    const size = Math.min(46 * sk, n.h * 0.46)
-    const x = n.x + n.w - size - 16
-    const y = n.y + 16
+  // 空间卡：主题图标块 + 右上进入箭头 + 大标题 + 底部摘要（去掉冗余小眉标，70% 缩放下也清晰）
+  drawSpaceCard(ctx, n, color, s, hoverLift = 0) {
+    const sk = Math.max(0.82, Math.min(1.4, Math.min(n.w / 240, n.h / 104)))
+    const pad = 15 * sk
+    const x = n.x, y = n.y, w = n.w, h = n.h
+    const dark = isDark()
+    const tile = 34 * sk
+    const tx = x + pad
+    const ty = y + pad
     ctx.save()
-    ctx.fillStyle = withAlpha(color, 0.5)
-    // 文件夹：底部大矩形 + 顶部小标签
-    roundRect(ctx, x, y + size * 0.24, size, size * 0.66, 5)
+    // 1) 主题色图标块
+    roundRect(ctx, tx, ty, tile, tile, 10 * sk)
+    ctx.fillStyle = withAlpha(color, dark ? 0.9 : 1)
     ctx.fill()
-    roundRect(ctx, x, y + size * 0.08, size * 0.52, size * 0.36, 4)
-    ctx.fill()
-    ctx.strokeStyle = withAlpha(color, 0.9)
-    ctx.lineWidth = 1 / s
-    roundRect(ctx, x, y + size * 0.24, size, size * 0.66, 5)
+    // 白色文件夹线稿
+    const fw = tile * 0.46
+    const fx = tx + (tile - fw) / 2
+    const fy = ty + tile * 0.27
+    ctx.strokeStyle = 'rgba(255,255,255,0.97)'
+    ctx.lineWidth = Math.max(1.25, 1.75 * sk)
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    ctx.beginPath()
+    ctx.moveTo(fx, fy + fw * 0.18)
+    ctx.lineTo(fx + fw * 0.4, fy + fw * 0.18)
+    ctx.lineTo(fx + fw * 0.54, fy + fw * 0.36)
+    ctx.lineTo(fx + fw, fy + fw * 0.36)
+    ctx.lineTo(fx + fw, fy + fw * 0.92)
+    ctx.lineTo(fx, fy + fw * 0.92)
+    ctx.closePath()
     ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(fx + fw * 0.2, fy + fw * 0.64)
+    ctx.lineTo(fx + fw * 0.8, fy + fw * 0.64)
+    ctx.stroke()
+    // 2) 右上进入箭头圆钮
+    const arrowR = 14 * sk
+    const acx = x + w - pad - arrowR
+    const acy = ty + tile / 2
+    ctx.beginPath()
+    ctx.arc(acx, acy, arrowR, 0, Math.PI * 2)
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,' + (0.66 + 0.22 * hoverLift) + ')'
+    ctx.fill()
+    ctx.strokeStyle = dark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.85)'
+    ctx.lineWidth = 1 / s
+    ctx.stroke()
+    ctx.strokeStyle = ink()
+    ctx.lineWidth = Math.max(1.2, 1.65 * sk)
+    const al = 4.8 * sk
+    ctx.beginPath()
+    ctx.moveTo(acx - al, acy)
+    ctx.lineTo(acx + al, acy)
+    ctx.moveTo(acx + al - 3.4 * sk, acy - 3.4 * sk)
+    ctx.lineTo(acx + al, acy)
+    ctx.lineTo(acx + al - 3.4 * sk, acy + 3.4 * sk)
+    ctx.stroke()
+    // 3) 主标题
+    const tfs = 19 * sk
+    const maxW = w - pad * 2
+    const titleY = Math.min(ty + tile + 25 * sk, y + h - pad - 18 * sk)
+    if (tfs * s >= 6) {
+      let title = String(n.title || '空间')
+      const raw = title
+      ctx.font = '750 ' + tfs + 'px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+      while (ctx.measureText(title).width > maxW && title.length > 3) title = title.slice(0, -1)
+      if (title !== raw) title = title.slice(0, -1) + '…'
+      ctx.fillStyle = ink()
+      ctx.fillText(title, x + pad, titleY)
+    }
+    // 4) 底部摘要
+    const mfs = 12 * sk
+    if (mfs * s >= 5) {
+      const sp = this.ws.spaces[n.targetSpaceId] || {}
+      const VIEW_DESC = {
+        travel: '旅行看板 · 足迹地图 · 日历',
+        mapwall: '中国 / 世界点亮地图',
+        media: '照片墙 · 媒体库',
+        bookshelf: '书架 · 阅读记录'
+      }
+      let metaText = VIEW_DESC[sp.viewMode]
+      if (!metaText) {
+        const cards = this.ws.nodes.filter((m) => m.spaceId === n.targetSpaceId && m.kind !== 'space').length
+        const subs = (sp.childIds || []).length
+        metaText = (cards || subs)
+          ? (cards + ' 张卡片' + (subs ? ' · ' + subs + ' 个子空间' : ''))
+          : '空空间 · 双击进入收纳'
+      }
+      ctx.font = '600 ' + mfs + 'px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+      let mt = metaText
+      while (ctx.measureText(mt).width > maxW && mt.length > 4) mt = mt.slice(0, -1)
+      if (mt !== metaText) mt = mt.slice(0, -1) + '…'
+      ctx.fillStyle = inkSoft()
+      ctx.fillText(mt, x + pad, y + h - pad * 0.78)
+    }
     ctx.restore()
   }
 

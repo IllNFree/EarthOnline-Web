@@ -19,6 +19,7 @@ import HazeToast from './components/HazeToast.vue'
 import AchievementToast from './components/AchievementToast.vue'
 import UpdateBanner from './components/UpdateBanner.vue'
 import GlobalSearchPanel from './components/GlobalSearchPanel.vue'
+import GlobalMusicDock from './components/GlobalMusicDock.vue'
 import { useWebDAVSync } from './composables/useWebDAVSync.js'
 import { useGlobalDropZone } from './composables/useGlobalDropZone.js'
 import { useClipboardWatcher } from './composables/useClipboardWatcher.js'
@@ -28,8 +29,12 @@ import ws from './space/spaceInstance.js'
 import { startEntityLinkBridge } from './space/core/entityRefs.js'
 import { createContextMenus } from './lib/contextMenus.js'
 import { loadDavConfig, pullBackup, mergeBackup, remoteIsNewer, mergeRemoteSpace } from './lib/webdav.js'
+import { initGlobalTimers } from './lib/globalTimers.js'
+import { autoSeedLocalDemo } from './lib/localDemo.js'
 
 const store = useAppStore()
+// v3.2.8 全局计时：倒计时/番茄钟跨页面持续，到点 Toast + 提示音（系统通知需授权）
+initGlobalTimers({ onFire: (msg) => store.showToast(msg) })
 // 画布连线 ↔ 功能关联（biLinks）双向桥接：全局只启动一次
 startEntityLinkBridge(ws, store)
 const dialog = useDialogStore()
@@ -100,9 +105,14 @@ const wallScrimStyle = computed(() => {
   const alpha = isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 1
   return { opacity: Math.min(0.62, 0.56 * alpha) }
 })
+// 画布是否透出壁纸（v3.2.7 可由设置关闭；专用页面等其他区域仍用全局壁纸）
+const wallpaperOnCanvas = computed(() => !!store.data.wallpaper && store.data.wallpaperOnCanvas !== false)
 // 全局可读性开关：其他样式据此适度提高玻璃底不透明度
 watchEffect(() => {
-  try { document.documentElement.dataset.hasWallpaper = hasWallpaper.value ? '1' : '0' } catch (e) {}
+  try {
+    document.documentElement.dataset.hasWallpaper = hasWallpaper.value ? '1' : '0'
+    document.documentElement.dataset.wallpaperCanvas = wallpaperOnCanvas.value ? '1' : '0'
+  } catch (e) {}
 })
 
 // 竖屏底部：4 个高频入口（组合页顶部自带切换）。导航移到左上角，搜索收进抽屉。
@@ -239,6 +249,8 @@ function onSwipeEnd(e) {
   if (t && t.clientX - swipeX > 60 && Math.abs(t.clientY - swipeY) < 60) sideDrawerOpen.value = true
 }
 onMounted(() => {
+  // 本地开发（仅 localhost）：首次启动且模块为空时填充演示数据，便于查看非空状态
+  autoSeedLocalDemo(store)
   // 桌面端：根节点标记（CSS 据此预留标题栏高度）+ overlay 按钮配色跟随亮/暗主题
   if (isElectronShell) {
     document.documentElement.classList.add('eo-desktop')
@@ -410,6 +422,8 @@ onUnmounted(() => {
 
   <!-- 全局搜索面板（独立组件：GlobalSearchPanel.vue）-->
   <GlobalSearchPanel @close="closeSearch" @go="goResult" />
+  <!-- v3.2.0：全局正在播放悬浮入口（仅播放中且不在播放页时显示） -->
+  <GlobalMusicDock />
 
   <!-- 竖屏唯一左抽屉：全部页面分组（替代原「九宫格更多」+「右滑抽屉」两套重复入口） -->
   <transition name="fade">
@@ -458,8 +472,8 @@ onUnmounted(() => {
     </motion.button>
   </nav>
 
-  <!-- 竖屏左上角导航入口 -->
-  <button v-if="!isDesktop && route.name !== 'music'" class="nav-fab" aria-label="导航" title="导航" @click="openNavDrawer">
+  <!-- 竖屏左上角导航入口（画布页由 SpaceWorkspace 顶栏内自带导航按钮，避免重叠） -->
+  <button v-if="!isDesktop && route.name !== 'music' && route.name !== 'home'" class="nav-fab" aria-label="导航" title="导航" @click="openNavDrawer">
     <Icon name="waterfall" :size="20" />
   </button>
 

@@ -1,15 +1,14 @@
 <script setup>
 import { ref, computed, nextTick, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { testConnection, chatStream, decodeQuickIntent, applyIntent } from '../lib/ai.js'
+import { testConnection, chatStream, smartSystemPrompt, parseSmartAction } from '../lib/ai.js'
 import { useToolExecutor } from '../services/ToolExecutor.js'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/GlassBottomSheet.vue'
 
 const store = useAppStore()
 const tool = useToolExecutor()
-// 快捷中枢与对话页合并：单一输入框 + 快捷模式开关，共用一套全局会话历史（需求 #11）
-const quickMode = ref(false)
+// v3.1.1：快捷模式与对话合并，用户无需切换，由 AI 自行判断对话或执行工具
 const input = ref('')
 const typing = ref(false)
 const showConfig = ref(false)
@@ -42,12 +41,32 @@ async function send() {
   input.value = ''
   store.pushAi('user', text)
   typing.value = true
-  // 历史消息（排除空占位）送入 API，流式逐字写入当前助手消息，全局历史同步
-  const history = messages.value.map((m) => ({ role: m.role, content: m.content })).filter((m) => m.content)
+  // 单一请求：普通问答逐字流式显示；若模型判定为创建/记录类意图则返回 <ACTION> 标签并执行
+  const history = [
+    { role: 'system', content: smartSystemPrompt() },
+    ...messages.value.map((m) => ({ role: m.role, content: m.content }))
+  ].filter((m) => m.content)
   const id = store.pushAiStreaming('assistant')
+  let raw = ''
+  let streaming = false
+  let buffering = false
   const r = await chatStream(store.data.aiConfig, history, {
     onFirst: () => { typing.value = false; scrollDown() },
-    onToken: (d) => { store.appendAiToken(id, d); scrollDown() }
+    onToken: (d) => {
+      raw += d
+      if (streaming) { store.appendAiToken(id, d); scrollDown(); return }
+      if (buffering) return
+      const t = raw.trimStart()
+      if (!t) return
+      if (t.startsWith('<ACTION>') || (t.startsWith('{') && '"action"'.startsWith(t.slice(1, 9) || '')) || t.startsWith('{')) {
+        buffering = true
+        return
+      }
+      streaming = true
+      typing.value = false
+      store.appendAiToken(id, raw)
+      scrollDown()
+    }
   })
   typing.value = false
   const msg = store.aiHistory.find((x) => x.id === id)
@@ -56,38 +75,31 @@ async function send() {
     else if (msg) msg.content += '\n（连接中断：' + r.error + '）'
     store.persistAi()
   } else {
-    // 模块六：AI 对话里程碑（触发 Web 专属成就）
-    store.bumpMilestone('aiChat')
+    const fired = !streaming && buffering
+    let handled = false
+    if (fired || !msg?.content) {
+      const intent = parseSmartAction(r.text || raw)
+      if (intent) {
+        const map = { task: 'create_task', memo: 'create_note', item: 'add_item', location: 'add_location', ledger: 'create_ledger', collection: 'add_collection', collection_update: 'update_collection' }
+        const p = intent.payload || {}
+        const tr = tool.execute({ tool_name: map[intent.action], parameters: p })
+        const label = tr.ok ? tr.message : ('未能执行：' + (tr.error || '请稍后再试'))
+        if (msg) msg.content = label
+        if (tr.ok) {
+          store.showToast(label)
+          store.bumpMilestone('toolCall')
+        }
+        handled = true
+      }
+    }
+    if (!handled && msg && !msg.content) {
+      // 标记了动作标签但解析失败，给出兜底回复而不是空白
+      msg.content = (r.text || raw || '（没有理解到具体操作，请换个说法再试）').replace(/<\/?ACTION>/gi, '').trim() || '（没有理解到具体操作，请换个说法再试）'
+    }
+    store.persistAi()
+    if (!fired) store.bumpMilestone('aiChat')
   }
   scrollDown()
-}
-async function quick() {
-  const text = input.value.trim()
-  if (!text) return
-  if (!configured.value) { showConfig.value = true; return }
-  input.value = ''
-  store.pushAi('user', text)
-  typing.value = true
-  const r = await decodeQuickIntent(store.data.aiConfig, text)
-  typing.value = false
-  if (!r.ok) { store.pushAi('assistant', '（识别失败：' + r.error + '）'); return }
-  const intent = r.intent || {}
-  // 需求 3：统一经 ToolExecutor 路由（create_task/create_note/add_item/add_location）
-  const map = { task: 'create_task', memo: 'create_note', item: 'add_item', location: 'add_location' }
-  let res
-  if (intent.action === 'none' || !map[intent.action]) {
-    res = applyIntent(store.data, intent)
-  } else {
-    const p = intent.payload || {}
-    const tr = tool.execute({ tool_name: map[intent.action], parameters: p })
-    res = tr.ok ? { ok: true, label: tr.message } : { ok: false, error: tr.error }
-  }
-  store.pushAi('assistant', res.ok ? res.label : ('未能执行：' + (res.error || '请稍后再试')))
-  if (res.ok) {
-    store.showToast(res.label)
-    // 模块六：自然语言执行操作里程碑（Tool Calling 触发）
-    store.bumpMilestone('toolCall')
-  }
 }
 
 // 模块二：报告生成入口已迁至「数据中心 → 周期报告」，AI 中枢仅保留对话与工具调用。
@@ -95,8 +107,7 @@ async function quick() {
 
 <template>
   <div class="page wide" style="padding:0;display:flex;flex-direction:column">
-    <div class="row between" style="padding:12px 16px 4px">
-      <span class="chip"><Icon name="sparkles" :size="13" /> 云端 AI · 对话与快捷中枢已合并</span>
+    <div class="row" style="padding:12px 16px 4px;justify-content:flex-end">
       <div class="row" style="gap:6px">
         <button class="chip" @click="showConfig = true"><Icon name="settings" :size="14" /> 配置</button>
       </div>
@@ -105,7 +116,7 @@ async function quick() {
     <div ref="scrollRef" style="flex:1;overflow-y:auto;padding:6px 16px 12px">
       <div v-if="!messages.length" class="muted" style="text-align:center;padding:30px">
         云端 AI 助手（Web 端仅支持云端模型）<br />
-        普通提问直接发送；打开<b>快捷</b>模式后说一句话即可创建任务 / 笔记 / 足迹
+        直接提问，或说一句话让我创建任务 / 笔记 / 物品 / 足迹 / 记账
       </div>
       <div v-for="m in messages" :key="m.id" class="row" :style="m.role === 'user' ? 'flex-direction:row-reverse' : ''" style="margin:8px 0">
         <span class="avatar" style="width:34px;height:34px;background:var(--eo-chip);color:var(--eo-primary-deep)">
@@ -122,11 +133,8 @@ async function quick() {
     </div>
 
     <div class="capsule" style="margin:0 14px calc(env(safe-area-inset-bottom,0px) + 92px)">
-      <button class="chip" :style="quickMode ? 'background:var(--eo-primary);color:#fff' : ''" @click="quickMode = !quickMode" title="快捷模式：一句话创建任务/笔记/足迹">
-        <Icon name="bolt" :size="14" /> 快捷
-      </button>
-      <input v-model="input" :placeholder="quickMode ? '例如：明天下午提醒我交报告' : '问点什么…'" @keyup.enter="quickMode ? quick() : send()" />
-      <button class="btn" style="padding:8px 14px" @click="quickMode ? quick() : send()"><Icon name="send" :size="16" /></button>
+      <input v-model="input" placeholder="问点什么…（也可以让我记一条任务 / 笔记 / 物品 / 记账）" @keyup.enter="send()" />
+      <button class="btn" style="padding:8px 14px" @click="send()"><Icon name="send" :size="16" /></button>
     </div>
 
     <Modal title="AI 模型配置（OpenAI 兼容）" :show="showConfig" @close="showConfig = false">

@@ -7,6 +7,7 @@ import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } from
 import Icon from '../../components/Icon.vue'
 import CanvasPanelNode from '../../components/CanvasPanelNode.vue'
 import CanvasCardBody from '../../components/CanvasCardBody.vue'
+import MarkdownView from '../../components/MarkdownView.vue'
 import CardDetailOverlay from './CardDetailOverlay.vue'
 import { SpaceRenderer, preloadImage } from '../core/renderer.js'
 import { CARD_SWATCHES } from '../core/homeSeed.js'
@@ -28,8 +29,8 @@ const props = defineProps({
 })
 const emit = defineEmits(['space-enter', 'space-new', 'open-media', 'toast', 'selection-change', 'stats', 'ai-summary', 'import-files', 'import-folder', 'tidy-current', 'tidy-all', 'open-ai', 'gesture'])
 const store = useAppStore()
-// 自定义壁纸：画布透明化，让底层壁纸与遮罩透出
-const hasWallpaper = computed(() => !!store.data.wallpaper)
+// 自定义壁纸：画布透明化，让底层壁纸与遮罩透出；设置里可关闭「应用到画布」
+const hasWallpaper = computed(() => !!store.data.wallpaper && store.data.wallpaperOnCanvas !== false)
 const { open: openPreview } = usePreview()
 // 绑定了功能实体的卡片右上角显示关联角标，点击就地预览（不跳页）
 function relCount(n) {
@@ -445,7 +446,8 @@ const FOLDER_TYPES = computed(() => [
   { key: '__space', label: '空间', icon: 'folder', desc: '新建子空间，双击空间卡进入', type: 'space' },
   { key: '__tpl_bookshelf', label: '书架', icon: 'book', desc: 'HiLighter 封面墙 + 统计栏 + 进度条 + 读书笔记', type: 'spaceTemplate' },
   { key: '__tpl_media', label: '媒体库', icon: 'music', desc: '统计看板 + 最近加入/待体验/正在进行 + 音乐卡', type: 'spaceTemplate' },
-  { key: '__tpl_travel', label: '旅行规划', icon: 'map-pin', desc: '旅行看板 + 目的地地图 + 行程日历', type: 'spaceTemplate' },
+  { key: '__tpl_travel', label: '旅行规划', icon: 'map-pin', desc: '旅行看板 + 满铺足迹地图 + 行程日历', type: 'spaceTemplate' },
+  { key: '__tpl_mapwall', label: '地图墙', icon: 'globe', desc: '中国/世界点亮地图 + 足迹印章 + 年度足迹', type: 'spaceTemplate' },
   { key: '__group', label: '组', icon: 'layers', desc: '虚线分类容器，把卡片拖进来收纳', type: 'group', w: 300, h: 220 },
   { key: 'task', label: '任务单', icon: 'tasks', desc: '任务清单与截止日期', type: 'panel', w: 368, h: 208 },
   { key: 'todo', label: '待办集', icon: 'checklist', desc: '待办分组', type: 'panel', w: 368, h: 208 },
@@ -526,6 +528,12 @@ const flat = computed(() => props.ui.flat || props.ws.settings.flat)
 // 方案 B：屏幕内的面板 / 卡片 / 便利贴用真实 DOM 渲染（保留原作组件与全部交互），
 // 画布只绘制空白与占位；任何缩放级别都渲染真实卡片（不做 LOD 降级），
 // 仅靠可视剔除 + 数量上限控制开销。
+// 便利贴标题：默认占位名（便利贴/便签卡片…）不显示，用户起过标题才作为卡面标题
+const MEMO_DEFAULT_TITLES = ['便利贴', '便签卡片', '文字卡片', '未命名节点', '未命名', '卡片', '']
+function memoHasTitle(n) {
+  const t = String((n && n.title) || '').trim()
+  return !!t && !MEMO_DEFAULT_TITLES.includes(t)
+}
 const DOM_KINDS = ['panel', 'card', 'memo']
 const domNodes = computed(() => {
   void props.ui.tick
@@ -543,7 +551,8 @@ const domNodes = computed(() => {
     if (n.x + n.w < v.x || n.x > v.x + v.w || n.y + n.h < v.y || n.y > v.y + v.h) continue
     list.push(n)
   }
-  const max = props.ui.lite ? 12 : (stage.w < 900 ? 8 : 16)
+  // 默认首页恢复 12 张卡片 + 便利贴后共 13 张 DOM 卡；上限过低会把较小卡片（如数据可视化）挤回空白画布层
+  const max = props.ui.lite ? 18 : (stage.w < 900 ? 10 : 26)
   let keep = list
   if (keep.length > max) {
     keep = list.slice()
@@ -614,7 +623,7 @@ function cardStyle(n) {
     // 2026-12-07「彩色釉面」：卡面只留约 10% 主题色洗染，彩色交给描边 / 图标块 / 数据
     background: themeDark.value
       ? mixDarkHex(accent, n.kind === 'memo' ? 0.30 : 0.14)
-      : mixHex(accent, n.kind === 'memo' ? 0.62 : 0.90)
+      : mixHex(accent, n.kind === 'memo' ? 0.72 : 0.94)
   }
   // 堆叠组展开（双击切换）：从锚点向左依次排开，收起时回到 18px 错位叠放
   if (n.stackId && stackOpen(n.stackId)) {
@@ -627,8 +636,12 @@ function cardStyle(n) {
   }
   // 地图 / 天气卡无外框，节点容器透明，视觉由内部组件承担
   if (n.panelKind === 'map' || n.panelKind === 'weather') st.background = 'transparent'
-  // 照片卡：白边相纸，背景固定白色（不受节点自定义色影响）
-  if (n.kind === 'image') st.background = '#FFFFFF'
+  // v3.2.11 照片相框开关（默认关闭）：图片卡背景由开关控制（开=白边相纸，关=透明直出）
+  if (n.kind === 'card' && n.cardKind === 'image') {
+    st.background = store.data.photoFrame === true ? '#FFFFFF' : 'transparent'
+  }
+  // 照片卡：相框开时白边相纸，关闭时透明直出
+  if (n.kind === 'image') st.background = store.data.photoFrame === true ? '#FFFFFF' : 'transparent'
   // 时钟：浅/深主题两版（用户自定义色优先）；音乐：固定红卡
   if (n.cardKind === 'clock') {
     const custom = n.color && n.color !== '#3B3A37'
@@ -1245,12 +1258,19 @@ function toggleStackExpand(stackId) {
   stackAnimTimer = setTimeout(() => { stackAnim.value = false }, 180)
   invalidate()
 }
+// v3.2.11 音乐卡双击直达播放页：记录卡片正文组件实例，调用其 goPlayer()
+const cardRefs = new Map()
+function setCardRef(id, el) { if (el) cardRefs.set(id, el); else cardRefs.delete(id) }
 function onCardDblClick(e, n) {
   if (!n) return
   // 连线模式下双击只用于连续选卡连线，不打开详情
   if (props.ui.linkMode) return
-  if (n.cardKind === 'audio') { location.hash = '#/music'; return }
   if (n.stackId) { toggleStackExpand(n.stackId); return }
+  // v3.2.11：音乐卡双击直接进入播放页（与卡片「播放页」按钮一致：写入 eo:music_queue 并跳转 /music）
+  if (n.kind === 'card' && n.cardKind === 'audio') {
+    const body = cardRefs.get(n.id)
+    if (body && typeof body.goPlayer === 'function') { body.goPlayer(); return }
+  }
   openDetail(n)
 }
 // 整理空间卡内部卡片：把落在卡内的卡片按行铺成统一间距网格（可撤销）
@@ -1402,29 +1422,18 @@ function animateCameraLocal(target, dur = 320) {
   const c = props.ws.space.camera
   animateCamera(c, target, dur, () => { invalidate(); props.ui.tick++ })
 }
-function fitView() {
+function fitView(mode = 'auto') {
   const b = props.ws.contentBounds()
   if (!b) return
-  // 非对称安全区：避开顶栏、左下缩放条与右侧属性面板，避免「适应全部」后内容压在 UI 上
-  const padL = 72
-  const padR = props.ui.inspector && stage.w >= 1100 ? 336 : 72
-  const padT = 96
-  const padB = 112
+  // v3.1.1：适应全部内容按竖屏/横屏安全区分别适配；竖屏先两列排布再完整显示
+  const portrait = mode === 'portrait' || (mode === 'auto' && stage.w < 720)
+  const padL = portrait ? 16 : 72
+  const padR = portrait ? 16 : (props.ui.inspector && stage.w >= 1100 ? 336 : 72)
+  const padT = portrait ? 72 : 96
+  const padB = portrait ? 168 : 112
   const availW = Math.max(160, stage.w - padL - padR)
   const availH = Math.max(160, stage.h - padT - padB)
-  let s = clampScale(Math.min(availW / Math.max(1, b.w), availH / Math.max(1, b.h)))
-  // 竖屏：整板宽度远大于视口，强行「适应全部」只能缩到 12%（卡片变方块），
-  // 抬到 0.45 又会把左右卡片齐刷刷裁掉。首屏改为聚焦主视觉卡，其余靠单指平移浏览。
-  if (stage.w < 720) {
-    const list = (props.ws.nodes || []).filter((n) => n.spaceId === props.ws.currentId && !n.deletedAt && n.kind !== 'space')
-    const main = list.slice().sort((a, c) => (c.w * c.h) - (a.w * a.h))[0]
-    if (main) {
-      const fs = clampScale(Math.max(0.32, Math.min((stage.w - 32) / Math.max(1, main.w), 0.62)))
-      animateCameraLocal({ s: fs, x: main.x + main.w / 2, y: main.y + main.h / 2 }, 380)
-      return
-    }
-    s = Math.max(s, 0.45)
-  }
+  const s = clampScale(Math.min(availW / Math.max(1, b.w), availH / Math.max(1, b.h)))
   const cx = padL + availW / 2
   const cy = padT + availH / 2
   animateCameraLocal({
@@ -2421,12 +2430,15 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
     <div ref="cardLayer" class="sp-card-layer" :class="{ passive: ui.tool !== 'select', paging, 'stack-anim': stackAnim }">
       <div v-for="n in domNodes" :key="n.id" class="sp-dom-card"
         :class="['kind-' + (n.panelKind || n.cardKind || n.kind), { selected: selectedIds.has(n.id), hovered: ui.hoverId === n.id, stacked: (n.stackIdx || 0) > 0, 'sp-folder-collapsed': n.folderCollapsed, pressing: pressingId === n.id, 'link-source': linkSourceId === n.id, 'stack-target': stackTargetId === n.id }]"
-        :title="n.panelKind === 'map' ? '拖动整张地图卡；点右上角锁按钮后由地图接管拖动' : ''"
+        :title="n.panelKind === 'map' ? '整卡拖动：直接拖动卡片任意处移动；点右上角「整卡拖动/地图拖动」切换地图内拖动与滚轮缩放' : ''"
         :style="cardStyle(n)" @pointerdown="onCardPointerDown($event, n)" @dblclick.stop.prevent="onCardDblClick($event, n)">
         <CanvasPanelNode v-if="n.kind === 'panel'" :kind="n.panelKind" :filter-tag="n.filterTag || ''" :cover-mode="n.coverMode || 'list'" :title="n.title || ''" />
-        <CanvasCardBody v-else-if="n.kind === 'card'" :node="n" :rev="cardRev[n.id] || 0" @patch="patchCard(n, $event)" />
+        <CanvasCardBody v-else-if="n.kind === 'card'" :ref="(el) => setCardRef(n.id, el)" :node="n" :rev="cardRev[n.id] || 0" @patch="patchCard(n, $event)" />
         <template v-else>
-          <div class="sp-note-text">{{ n.text }}</div>
+          <div class="sp-note-wrap">
+            <div v-if="memoHasTitle(n)" class="sp-note-title">{{ n.title }}</div>
+            <div class="sp-note-text" @wheel.stop><MarkdownView :text="n.text || ''" /></div>
+          </div>
           <div class="sp-note-fold"></div>
         </template>
         <button v-if="entityOf(n)" class="sp-rel-badge" :title="'绑定实体 · ' + relCount(n) + ' 条关联（点击预览）'"
@@ -2508,7 +2520,7 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
           <Icon name="file" :size="13" /> 单个
         </button>
       </div>
-      <div class="sp-nm-grid" :class="{ cols3: !MENU_SUB && MENU_PAGE === 'folder' }">
+      <div class="sp-nm-grid cols3">
         <button v-for="it in menuTypes" :key="it.key" class="sp-nm-item" :title="it.desc"
           @click="createCardFromMenu(it.key)">
           <span class="sp-nm-ico"><Icon :name="it.icon || 'note'" :size="16" /></span>
@@ -2745,7 +2757,8 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
   text-rendering: optimizeLegibility;
   transition: transform var(--eo-lift-dur, .2s) var(--eo-lift-ease, cubic-bezier(.2,.8,.2,1)),
     box-shadow var(--eo-lift-dur, .2s) var(--eo-lift-ease, cubic-bezier(.2,.8,.2,1));
-  will-change: transform;
+  /* v3.2.0：不要给卡片加 will-change: transform —— 卡片会被提升为独立合成层，
+     外层 .sp-card-layer 整层 scale 时按 1x 栅格化再重采样，静止文字发糊、hover 重新栅格化才清晰。 */
 }
 .sp-dom-card.sp-folder-collapsed { transform: rotate(-3deg) scale(.94); opacity: .82; }
 .sp-folder-open {
@@ -2795,16 +2808,28 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-/* 地图：无卡片边框/底色；静止不留影，悬停仍跟随统一上浮 + 弥散影 */
+/* 地图：满铺整卡（无内边距、圆角裁切），信息悬浮在地图上；静止柔和影，悬停上浮 + 弥散影 */
 .sp-dom-card.kind-map {
-  border: 0 none; box-shadow: none; background: transparent;
+  border: 0 none; background: transparent; padding: 0;
+  border-radius: 18px; overflow: hidden;
+  box-shadow: 0 10px 26px -18px rgba(30, 30, 28, .45), 0 1px 3px rgba(0, 0, 0, .04);
   cursor: grab;
 }
 .sp-dom-card.kind-map:hover:not(.pressing) {
   transform: translateY(var(--eo-lift, -3px));
-  box-shadow: var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
+  box-shadow: 0 18px 38px -18px rgba(30, 30, 28, .5);
 }
 .sp-dom-card.kind-map:active { cursor: grabbing; }
+/* 相册面板：去掉卡片壳，图片直接铺在画布上（无底色、无边框、无内边距） */
+.sp-dom-card.kind-album {
+  background: transparent; border: 0 none; box-shadow: none; padding: 0;
+  overflow: visible; backdrop-filter: none; -webkit-backdrop-filter: none;
+  border-radius: 16px; cursor: grab;
+}
+.sp-dom-card.kind-album:hover:not(.pressing) {
+  transform: translateY(var(--eo-lift, -3px));
+  box-shadow: none;
+}
 /* 天气：深色卡自带底色与圆角，节点容器透明；hover 仍保留统一上浮 + 弥散影 */
 .sp-dom-card.kind-weather {
   background: transparent; border: 0 none; box-shadow: none; padding: 0;
@@ -2843,9 +2868,9 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
 .sp-dom-card.kind-image.selected { box-shadow: 0 0 0 1.5px var(--sp-ink), 0 8px 22px -8px rgba(0, 0, 0, .28); }
 :global([data-theme='dark']) .sp-dom-card.kind-clock { background: linear-gradient(158deg, #414144 0%, #323234 100%); border-color: rgba(255,255,255,0.08); }
 .sp-dom-card.kind-memo {
-  border-radius: 8px 8px 16px 8px; border-color: color-mix(in srgb, var(--accent, #F2C74F) 34%, transparent);
+  border-radius: 10px 10px 18px 10px; border-color: color-mix(in srgb, var(--accent, #F2C74F) 34%, transparent);
   box-shadow: 0 1px 3px rgba(120,96,40,0.10);
-  padding: 18px 18px 16px;
+  padding: 17px 19px 17px;
 }
 :global([data-theme='dark'] .sp-dom-card.kind-memo) {
   border-color: rgba(255,255,255,.14);
@@ -2855,22 +2880,56 @@ watch(() => props.ws.settings.background, () => invalidate(), { deep: true })
   transform: translateY(var(--eo-lift, -3px));
   box-shadow: var(--eo-card-shadow-lift, 0 8px 24px rgba(0,0,0,.08));
 }
-.sp-note-text {
-  height: 100%; overflow: hidden; white-space: pre-wrap; word-break: break-word;
-  font-size: 13px; line-height: 1.75; color: #5A4E33; font-weight: 500;
+/* 文档 / 记录 / 旧笔记卡：略微放开内边距，给标题与正文留呼吸感 */
+.sp-dom-card.kind-doc, .sp-dom-card.kind-entity, .sp-dom-card.kind-note { padding: 16px 18px 16px; }
+.sp-note-wrap { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.sp-note-title {
+  flex: none; font-size: 15px; font-weight: 750; line-height: 1.36; letter-spacing: -.01em; color: #473A1D;
+  padding-bottom: 7px; border-bottom: 1px solid rgba(120, 96, 40, .16);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+:global([data-theme='dark'] .sp-note-title) { color: var(--sp-ink); border-bottom-color: rgba(255,255,255,.12); }
+.sp-note-text {
+  flex: 1; min-height: 0; overflow: auto; word-break: break-word;
+  font-size: 13.5px; line-height: 1.72; color: #5A4E33; font-weight: 500;
+  scrollbar-width: thin; cursor: default;
+}
+.sp-note-text::-webkit-scrollbar { width: 4px; }
+.sp-note-text::-webkit-scrollbar-thumb { background: rgba(120, 96, 40, .22); border-radius: 99px; }
 :global([data-theme='dark'] .sp-note-text) { color: var(--sp-ink-1); }
+.sp-note-text :deep(.md) { font-size: 13.5px; line-height: 1.72; color: inherit; }
+.sp-note-text :deep(.md p) { margin: 0 0 .55em; }
+.sp-note-text :deep(.md p:last-child) { margin-bottom: 0; }
+.sp-note-text :deep(.md h1) { font-size: 1.36em; line-height: 1.3; margin: 0 0 .5em; font-weight: 750; letter-spacing: -.01em; color: #3D3420; }
+.sp-note-text :deep(.md h2) { font-size: 1.18em; line-height: 1.35; margin: .75em 0 .4em; font-weight: 720; color: #3D3420; }
+.sp-note-text :deep(.md h3) { font-size: 1.05em; line-height: 1.4; margin: .7em 0 .35em; font-weight: 700; color: #3D3420; }
+.sp-note-text :deep(.md h1:first-child), .sp-note-text :deep(.md h2:first-child), .sp-note-text :deep(.md h3:first-child) { margin-top: 0; }
+.sp-note-text :deep(.md ul), .sp-note-text :deep(.md ol) { margin: 0 0 .55em; padding-left: 1.25em; }
+.sp-note-text :deep(.md li) { margin: .16em 0; }
+.sp-note-text :deep(.md li::marker) { color: var(--accent, #B4863A); }
+.sp-note-text :deep(.md blockquote) { margin: .5em 0; padding: .2em .7em; border-left: 2.5px solid color-mix(in srgb, var(--accent, #E8B86D) 62%, transparent); background: rgba(255, 255, 255, .3); border-radius: 0 8px 8px 0; color: #6B5E3E; }
+.sp-note-text :deep(.md code) { font-size: .92em; padding: 1px 5px; border-radius: 5px; background: rgba(44, 44, 44, .07); }
+.sp-note-text :deep(.md pre) { margin: .5em 0; padding: 8px 10px; border-radius: 9px; background: rgba(44, 44, 44, .06); font-size: .9em; overflow-x: auto; }
+.sp-note-text :deep(.md pre code) { background: none; padding: 0; }
+.sp-note-text :deep(.md hr) { border: 0; height: 1px; background: rgba(44, 44, 44, .12); margin: .8em 0; }
+.sp-note-text :deep(.md strong) { font-weight: 700; color: #3D3420; }
+.sp-note-text :deep(.md a) { color: var(--eo-primary-deep, #B4662F); text-decoration: underline; text-underline-offset: 2px; }
+:global([data-theme='dark'] .sp-note-text .md h1),
+:global([data-theme='dark'] .sp-note-text .md h2),
+:global([data-theme='dark'] .sp-note-text .md h3),
+:global([data-theme='dark'] .sp-note-text .md strong) { color: var(--sp-ink); }
 .sp-note-fold {
-  position: absolute; right: 0; bottom: 0; width: 22px; height: 22px;
+  position: absolute; right: 0; bottom: 0; width: 18px; height: 18px;
   background: linear-gradient(135deg, rgba(0,0,0,0) 48%, #E3D2A8 50%, #D8C496 100%);
-  border-top-left-radius: 4px; pointer-events: none;
+  border-top-left-radius: 4px; pointer-events: none; opacity: .85;
 }
 :global([data-theme='dark'] .sp-note-fold) {
   background: linear-gradient(135deg, rgba(0,0,0,0) 48%, rgba(255,255,255,.08) 50%, rgba(255,255,255,.12) 100%);
 }
 /* 卡片正文（CanvasCardBody 内部使用 --ink 变量与固定浅色）深色覆盖 */
 :global([data-theme='dark'] .sp-dom-card) { --ink: var(--sp-ink); --ink-2: var(--sp-ink-2); }
-:global([data-theme='dark'] .sp-dom-card .cb-doc__t) { color: var(--sp-ink); }
+:global([data-theme='dark'] .sp-dom-card .cb-doc__title) { color: var(--sp-ink); }
+:global([data-theme='dark'] .sp-dom-card .cb-doc__empty b) { color: var(--sp-ink-2); }
 :global([data-theme='dark'] .sp-dom-card .cb-doc__n) { color: var(--sp-ink-3); }
 :global([data-theme='dark'] .sp-dom-card .cb-doc__body) { color: var(--sp-ink-1); }
 :global([data-theme='dark'] .sp-dom-card .cb-doc__body::-webkit-scrollbar-thumb) { background: rgba(255,255,255,.18); }

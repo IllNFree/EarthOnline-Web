@@ -1,6 +1,6 @@
 # 地球Online · Web
 
-![Platform](https://img.shields.io/badge/platform-Web-PWA-blue) ![Version](https://img.shields.io/badge/version-v3.0.1-orange) ![License](https://img.shields.io/badge/license-MIT-green)
+![Platform](https://img.shields.io/badge/platform-Web-PWA-blue) ![Version](https://img.shields.io/badge/version-v3.2.0-orange) ![License](https://img.shields.io/badge/license-MIT-green)
 
 同名应用的网页端，离线优先 PWA，数据存于本机 IndexedDB。
 
@@ -10,7 +10,7 @@
 
 ## 当前状态
 
-活跃开发（v3.0.1，封板日期 2026-11-08）。
+活跃开发（v3.2.0，更新日期 2026-12-19）。
 
 ## 技术栈
 
@@ -18,7 +18,8 @@
 - PWA（离线缓存、可安装）
 - 零运行时框架依赖；生产服务 `server.cjs`（Node 零依赖）提供 SPA 回退与 `/steam-api` 反向代理
 - WebDAV 同步（备份文件 `earth_online_backup.json`）
-- 数据持久化：IndexedDB（无服务器、无账号、无埋点）
+- 云同步（可选，CloudBase 自建云账号，登录后自动同步）
+- 数据持久化：IndexedDB / localStorage（默认本地、无埋点；可选 WebDAV 或自建云账号同步）
 
 ## 跨端契约
 

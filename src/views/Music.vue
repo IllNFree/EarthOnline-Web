@@ -5,11 +5,13 @@
 // 布局：模糊封面背景 + 左白边封面 + 右歌词渐进模糊 + 底部控制条。
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAppStore } from '../stores/app.js'
 import Icon from '../components/Icon.vue'
 import { getCanvasPlayer, setActiveAudioKey } from '../lib/audioPlayer.js'
 import { loadLyric } from '../lib/meting.js'
 
 const router = useRouter()
+const store = useAppStore()
 const QUEUE_KEY = 'eo:music_queue'
 const MODE_KEY = 'eo:music_mode'
 const VOL_KEY = 'eo:music_volume'
@@ -44,6 +46,14 @@ const cover = computed(() => track.value.cover || '')
 const modeTitle = computed(() => ['顺序循环', '单曲循环', '随机播放'][playMode.value])
 const coverStyle = computed(() => (cover.value ? { backgroundImage: 'url(' + cover.value + ')' } : {}))
 const bgStyle = computed(() => (cover.value ? { backgroundImage: 'url(' + cover.value + ')' } : {}))
+const isPreview = computed(() => !!track.value.preview)
+const sourceLabel = computed(() => {
+  const s = track.value.source
+  if (s === 'qq') return 'QQ 音乐'
+  if (s === 'netease' || s === 'meting') return '网易云音乐'
+  if (s === 'collection') return '媒体库音乐'
+  return '本地音频'
+})
 
 function clampIndex(v, len) { return Math.max(0, Math.min(Math.max(0, len - 1), Number(v) || 0)) }
 function fmt(s) {
@@ -65,7 +75,9 @@ function readQueue() {
         format: t.format || 'mp3',
         cover: t.cover || '',
         lrc: t.lrc || '',
-        source: t.source || ''
+        source: t.source || '',
+        preview: !!(t.preview || t.audioPreview || t.audioSource === 'iTunes'),
+        url: t.url || ''
       }))
       activeIndex.value = clampIndex(j.startIndex, tracks.value.length)
       queueActiveKey = String(j.activeKey || '')
@@ -89,7 +101,9 @@ function readPlayerQueue() {
       format: t.format || 'mp3',
       cover: t.cover || t.artwork || '',
       lrc: t.lrc || '',
-      source: t.source || ''
+      source: t.source || '',
+      preview: !!t.preview,
+      url: t.url || ''
     }
   }).filter((t) => t.src)
   if (st.currentIndex >= 0) activeIndex.value = clampIndex(st.currentIndex, tracks.value.length)
@@ -103,8 +117,95 @@ function queueOf() {
     format: t.format || 'mp3',
     cover: t.cover || '',
     artwork: t.cover || '',
-    lrc: t.lrc || ''
+    lrc: t.lrc || '',
+    preview: !!t.preview,
+    url: t.url || ''
   }))
+}
+function persistQueue() {
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify({ tracks: tracks.value, startIndex: activeIndex.value, activeKey: queueActiveKey, playing: playing.value }))
+  } catch (e) { /* 配额满时忽略 */ }
+}
+
+// ---- v3.2.11 连接媒体库音乐：读取媒体库「音乐」条目（audioUrl / 试听），可点播、加入队列、存当前曲目 ----
+const libOpen = ref(false)
+function isMusicRec(c) {
+  if (!c) return false
+  const tags = Array.isArray(c.tags) ? c.tags : []
+  return tags.includes('音乐') || c.kind === '音乐' || c.category === '音乐' || !!c.audioUrl
+}
+function resolveAudio(rec) {
+  const au = String((rec && rec.audioUrl) || '').trim()
+  if (au) return au
+  const u = String((rec && rec.url) || '').trim()
+  if (!u) return ''
+  const idm = u.match(/(?:id=|song\/)(\d{4,})/)
+  if (/music\.163\.com/i.test(u) && idm) return 'https://music.163.com/song/media/outer/url?id=' + idm[1] + '.mp3'
+  if (/\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)(\?|#|$)/i.test(u)) return u
+  return ''
+}
+const libraryTracks = computed(() => (store.live.collections || [])
+  .filter(isMusicRec)
+  .map((c) => ({
+    id: c.id,
+    title: c.title || '未命名音乐',
+    artist: c.creator || '',
+    src: resolveAudio(c),
+    cover: c.cover || '',
+    preview: !!(c.audioPreview || c.audioSource === 'iTunes'),
+    sourceName: c.audioSource || '媒体库'
+  }))
+  .filter((t) => t.src))
+function playLibrary(c, appendOnly) {
+  if (!player) initPlayer()
+  if (!player || !c || !c.src) return
+  const t = {
+    title: c.title || '未命名音乐', artist: c.artist || '', src: c.src,
+    format: c.preview ? 'm4a' : 'mp3', cover: c.cover || '', lrc: '', source: 'collection', preview: !!c.preview
+  }
+  // 同音源不同曲目（如本地示例音频被存成另一首）视为不同条目，避免点播被旧标题吞掉
+  let idx = tracks.value.findIndex((x) => x.src === t.src && (x.title || '') === t.title && (x.artist || '') === t.artist)
+  if (appendOnly) {
+    if (idx >= 0) { store.showToast && store.showToast('播放队列里已有：' + t.title); return }
+    tracks.value = [...tracks.value, t]
+    persistQueue()
+    store.showToast && store.showToast('已加入播放队列：' + t.title)
+    return
+  }
+  if (idx < 0) { tracks.value = [...tracks.value, t]; idx = tracks.value.length - 1 }
+  activeIndex.value = idx
+  queueActiveKey = ''
+  queueWasPlaying = true
+  persistQueue()
+  try { player.play(queueOf(), { startIndex: idx }) } catch (e) { /* ignore */ }
+  loadLyricFor(track.value)
+  store.showToast && store.showToast('正在播放：' + t.title)
+  libOpen.value = false
+}
+function saveCurrentToLibrary() {
+  const t = track.value
+  if (!t || !t.src) { store.showToast && store.showToast('当前没有可保存的曲目'); return }
+  const list = store.live.collections || []
+  const exists = list.some((c) => (c.audioUrl && c.audioUrl === t.src) || (isMusicRec(c) && c.title === (t.title || '') && (c.creator || '') === (t.artist || '')))
+  if (exists) { store.showToast && store.showToast('媒体库已有这首：' + (t.title || '')); return }
+  const isDirect = /^https?:/i.test(String(t.src)) && !/music\.163\.com/i.test(String(t.src))
+  // 站内相对路径（/audio/...）同样是可直接点播的本地音源，存入后抽屉里应能继续播放
+  const isLocalAudio = /^(?:\/(?!\/)|\.{1,2}\/)/.test(String(t.src))
+  const playable = isDirect || isLocalAudio
+  const platform = t.source === 'qq' ? 'QQ 音乐' : t.source === 'netease' ? '网易云音乐' : t.source === 'collection' ? '在线音乐' : '本地音频'
+  const url = t.source === 'qq' && t.qqUrl ? t.qqUrl
+    : (t.source === 'netease' && t.songId ? 'https://music.163.com/song?id=' + t.songId
+      : (t.url || (isDirect && t.source !== 'collection' ? t.src : '')))
+  const r = store.addCollection({
+    title: t.title || '未命名音乐', content: '来自音乐播放页 · ' + platform,
+    category: '音乐', url, cover: t.cover || '',
+    tags: ['音乐', '想听'], creator: t.artist || '', platform: platform === '本地音频' ? '' : platform,
+    audioUrl: playable ? t.src : '', audioSource: playable ? (t.source === 'collection' ? '在线音乐' : platform) : '',
+    audioPreview: !!t.preview, status: '想听'
+  })
+  if (!r || r.ok === false) { store.showToast && store.showToast((r && r.error) || '保存失败'); return }
+  store.showToast && store.showToast('已存入媒体库 · 音乐')
 }
 
 // ---- 播放器：单例复用；已在放同一首时绝不重启 ----
@@ -283,11 +384,11 @@ onUnmounted(() => {
     <div class="mp-bg" :style="bgStyle" aria-hidden="true"></div>
     <div class="mp-veil" aria-hidden="true"></div>
 
-    <!-- v3.1.4 音乐已合并进媒体库 -->
+    <!-- v3.2.11 播放页已连接媒体库音乐 -->
     <div class="mp-hint">
       <Icon name="info" :size="12" />
-      <span>音乐已合并到主页「媒体库」空间的「音乐」分类，这里保留播放器功能。</span>
-      <button class="mp-hint-btn" @click="location.hash = '#/'">去主页</button>
+      <span>播放页已连接主页「媒体库」里的「音乐」条目，可随时点播或存入媒体库。</span>
+      <button class="mp-hint-btn" @click="libOpen = true">媒体库音乐 {{ libraryTracks.length }}</button>
     </div>
 
     <header class="mp-head">
@@ -295,6 +396,9 @@ onUnmounted(() => {
         <Icon name="chevron-left" :size="22" />
       </button>
       <span class="mp-head__t">正在播放</span>
+      <button class="mp-libbtn" title="打开媒体库音乐列表" aria-label="打开媒体库音乐列表" @click="libOpen = true">
+        <Icon name="music" :size="15" /> <span>媒体库 {{ libraryTracks.length }}</span>
+      </button>
       <span class="mp-head__n">{{ tracks.length ? (activeIndex + 1) + ' / ' + tracks.length : '' }}</span>
     </header>
 
@@ -306,7 +410,19 @@ onUnmounted(() => {
           </div>
         </div>
         <h1 class="mp-title">{{ title }}</h1>
-        <p class="mp-artist">{{ artist || (track.source === 'meting' ? '网易云音乐' : '本地音频') }}</p>
+        <p class="mp-artist">
+          {{ artist || sourceLabel }}
+          <i v-if="isPreview" class="mp-tag">30 秒试听</i>
+          <i v-else-if="track.source === 'collection'" class="mp-tag ok">媒体库</i>
+        </p>
+        <div class="mp-acts">
+          <button class="mp-act" title="把当前曲目存入媒体库「音乐」分类" @click="saveCurrentToLibrary">
+            <Icon name="download" :size="13" /> 存入媒体库
+          </button>
+          <button class="mp-act" title="打开媒体库音乐列表" @click="libOpen = true">
+            <Icon name="music" :size="13" /> 媒体库音乐 {{ libraryTracks.length }}
+          </button>
+        </div>
       </section>
 
       <section class="mp-right">
@@ -360,6 +476,35 @@ onUnmounted(() => {
         </span>
       </div>
     </footer>
+
+    <!-- v3.2.11 媒体库音乐抽屉：点播 / 加入队列（来自媒体库「音乐」条目，含试听标识） -->
+    <Teleport to="body">
+      <div v-if="libOpen" class="mp-lib-mask" @click.self="libOpen = false">
+        <aside class="mp-lib" aria-label="媒体库音乐">
+          <header class="mp-lib__head">
+            <b><Icon name="music" :size="15" /> 媒体库音乐 <small>{{ libraryTracks.length }} 首</small></b>
+            <button class="mp-lib__x" title="关闭" @click="libOpen = false"><Icon name="x" :size="16" /></button>
+          </header>
+          <p class="mp-lib__tip">点「播放」立即收听；点「加入」追加到当前播放队列。标有「试听」的是 30 秒试听音源。</p>
+          <div v-if="!libraryTracks.length" class="mp-lib__empty">
+            媒体库「音乐」分类里还没有可播放的曲目。<br />到主页媒体库 → 在线添加 → 音乐，或把当前曲目「存入媒体库」。
+          </div>
+          <div v-else class="mp-lib__list">
+            <div v-for="c in libraryTracks" :key="c.id" class="mp-lib__row">
+              <span class="mp-lib__cover" :style="c.cover ? { backgroundImage: 'url(' + c.cover + ')' } : {}">
+                <Icon v-if="!c.cover" name="music" :size="14" />
+              </span>
+              <span class="mp-lib__meta">
+                <b>{{ c.title }}</b>
+                <small>{{ c.artist || '媒体库' }} · {{ c.sourceName }} <i v-if="c.preview" class="mp-tag">30 秒试听</i></small>
+              </span>
+              <button class="mp-lib__btn" title="播放这首" @click="playLibrary(c, false)">播放</button>
+              <button class="mp-lib__btn ghost" title="加入播放队列" @click="playLibrary(c, true)">加入</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -394,6 +539,15 @@ onUnmounted(() => {
   display: flex; align-items: center; gap: 10px;
   padding: 14px clamp(16px, 5vw, 48px) 6px;
 }
+.mp-libbtn {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 34px;
+  padding: 5px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, .22); background: rgba(255, 255, 255, .10);
+  color: #fff; font-size: 11.5px; font-weight: 600; font-family: inherit;
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  transition: background .16s ease;
+}
+.mp-libbtn:hover { background: rgba(255, 255, 255, .2); }
 .mp-back {
   flex: none; width: 38px; height: 38px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
@@ -441,7 +595,24 @@ onUnmounted(() => {
 .mp-artist {
   margin: 0; font-size: 13px; color: rgba(255, 255, 255, .62);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: flex; align-items: center; gap: 6px; max-width: 100%;
 }
+.mp-tag {
+  flex: none; display: inline-flex; align-items: center; font-style: normal;
+  padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 1.6;
+  background: rgba(226, 169, 79, .22); color: #FFD8A6; border: 1px solid rgba(226, 169, 79, .5);
+  white-space: nowrap;
+}
+.mp-tag.ok { background: rgba(111, 181, 115, .22); color: #B9E4BC; border-color: rgba(111, 181, 115, .5); }
+.mp-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.mp-act {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 32px;
+  padding: 5px 12px; border-radius: 999px; cursor: pointer; font-family: inherit;
+  border: 1px solid rgba(255, 255, 255, .22); background: rgba(255, 255, 255, .08);
+  color: rgba(255, 255, 255, .88); font-size: 11.5px; font-weight: 600;
+  transition: background .16s ease;
+}
+.mp-act:hover { background: rgba(255, 255, 255, .18); }
 
 /* 歌词：当前行清晰，上下渐进模糊 */
 .mp-right { min-height: 0; height: 100%; display: flex; align-items: center; }
@@ -532,4 +703,36 @@ onUnmounted(() => {
   .mp-paper { width: min(34vh, 220px); }
   .mp-lyr { max-height: 32vh; }
 }
+/* v3.2.11 媒体库音乐抽屉 */
+.mp-lib-mask {
+  position: fixed; inset: 0; z-index: 80; display: flex; justify-content: flex-end;
+  background: rgba(10, 10, 12, .48); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+}
+.mp-lib {
+  width: min(420px, 100vw); height: 100%; display: flex; flex-direction: column; gap: 10px;
+  padding: 18px 16px max(18px, env(safe-area-inset-bottom));
+  background: #1E1D1C; color: #fff; border-left: 1px solid rgba(255, 255, 255, .12);
+  box-shadow: -24px 0 60px -30px rgba(0, 0, 0, .7); overflow: hidden;
+}
+.mp-lib__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex: none; }
+.mp-lib__head b { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.mp-lib__head small { font-size: 11px; font-weight: 400; color: rgba(255, 255, 255, .55); }
+.mp-lib__x { width: 32px; height: 32px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .18); background: rgba(255, 255, 255, .08); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.mp-lib__tip { margin: 0; font-size: 10.5px; line-height: 1.6; color: rgba(255, 255, 255, .5); flex: none; }
+.mp-lib__empty { padding: 26px 12px; text-align: center; font-size: 12px; line-height: 1.8; color: rgba(255, 255, 255, .55); border: 1px dashed rgba(255, 255, 255, .2); border-radius: 12px; }
+.mp-lib__list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+.mp-lib__row { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 12px; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .09); }
+.mp-lib__cover { flex: none; width: 38px; height: 38px; border-radius: 8px; overflow: hidden; background: rgba(255, 255, 255, .1) center / cover no-repeat; display: inline-flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, .7); }
+.mp-lib__meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mp-lib__meta b { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-lib__meta small { font-size: 10.5px; color: rgba(255, 255, 255, .55); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+.mp-lib__btn { flex: none; min-height: 30px; padding: 4px 11px; border-radius: 999px; border: 0; background: #fff; color: #1E1D1C; font-size: 11px; font-weight: 700; cursor: pointer; font-family: inherit; }
+.mp-lib__btn:hover { background: #F6F2EA; }
+.mp-lib__btn.ghost { background: rgba(255, 255, 255, .12); color: #fff; border: 1px solid rgba(255, 255, 255, .22); }
+.mp-lib__btn.ghost:hover { background: rgba(255, 255, 255, .22); }
+@media (max-width: 899px) {
+  .mp-acts { justify-content: center; }
+  .mp-head__t { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .mp-libbtn, .mp-act { transition: none; } }
 </style>

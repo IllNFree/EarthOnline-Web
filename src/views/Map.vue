@@ -1,9 +1,14 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import MapWall from './MapWall.vue'
+import { fetchPlacePhoto } from '../lib/mapWall.js'
+import { compressCover, IMAGE_LIMITS } from '../lib/img.js'
 import { useAppStore } from '../stores/app.js'
 import { useDialogStore } from '../stores/dialog.js'
-import { searchPlaces, searchPlacesFallback, reverseCity, mountMap, loadAMap } from '../lib/map.js'
+import { searchPlaces, searchPlacesFallback, reverseCity } from '../lib/map.js'
+import { mountCanvasMap } from '../lib/mapCanvas.js'
+import { MAP_BASEMAPS, getBasemap, setBasemap } from '../lib/tileMap.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import Modal from '../components/GlassBottomSheet.vue'
@@ -16,6 +21,69 @@ import { parseTagsInput } from '../lib/model.js'
 const store = useAppStore()
 const dialog = useDialogStore()
 const route = useRoute()
+const router = useRouter()
+// v3.2.1 地图墙合并进足迹页：「足迹地图 / 地图墙」双标签；侧栏不再单独放地图墙
+const viewTab = ref(route.query.tab === 'wall' ? 'wall' : 'map')
+watch(() => route.query.tab, (v) => { viewTab.value = v === 'wall' ? 'wall' : 'map' })
+function switchTab(t) {
+  viewTab.value = t
+  router.replace({ path: '/map', query: t === 'wall' ? { tab: 'wall' } : {} }).catch(() => {})
+}
+// 足迹地点配图：进入页面自动为缺图足迹抓取公开图片（最多 6 张），失败保留占位可手动上传
+const photoBusy = reactive({})
+const autoTried = new Set()
+let autoRunning = false
+async function autoFetchLocationPhotos() {
+  if (autoRunning) return
+  autoRunning = true
+  let n = 0
+  try {
+    for (const l of store.live.locations) {
+      if (n >= 6) break
+      if (l.photo || autoTried.has(l.id)) continue
+      autoTried.add(l.id); n++
+      photoBusy[l.id] = true
+      try {
+        const hit = await fetchPlacePhoto(l.name, l.lat, l.lng)
+        if (hit && hit.url) store.updateLocation(l.id, { photo: hit.url, photoSource: 'auto:' + (hit.source || 'wikimedia') })
+      } catch (e) { /* 静默，保留占位 */ }
+      finally { photoBusy[l.id] = false }
+    }
+  } finally { autoRunning = false }
+}
+async function fetchLocPhoto(l, silent, refresh) {
+  if (!l || photoBusy[l.id]) return
+  autoTried.add(l.id)
+  photoBusy[l.id] = true
+  try {
+    const hit = await fetchPlacePhoto(l.name, l.lat, l.lng, { refresh: !!refresh })
+    if (hit && hit.url) {
+      const src = hit.source || 'auto'
+      store.updateLocation(l.id, { photo: hit.url, photoSource: 'auto:' + src })
+      if (!silent) store.showToast(src === 'local-art' ? '未找到可用实景图，已生成「' + l.name + '」插画封面' : '已为「' + l.name + '」配上图片')
+    } else if (!silent) store.showToast('没有找到合适的公开图片，可手动上传')
+  } finally { photoBusy[l.id] = false }
+}
+// 旧数据里存的远程配图失效（链接过期/无法访问）时自动重新配图
+function onLocPhotoError(l) {
+  if (!l) return
+  const p = String(l.photo || '')
+  if (!p || p.startsWith('data:')) return
+  fetchLocPhoto(l, true, true)
+}
+async function uploadLocPhoto(l, file) {
+  if (!l || !file) return
+  if (file.size > IMAGE_LIMITS.LOCATION_PHOTO_MB * 1024 * 1024) { store.showToast('图片超过 ' + IMAGE_LIMITS.LOCATION_PHOTO_MB + 'MB 上限'); return }
+  try {
+    const url = await compressCover(file)
+    store.updateLocation(l.id, { photo: url, photoSource: 'manual' })
+    store.showToast('地点图片已更新（随备份保存）')
+  } catch (e) { store.showToast(e.message || '图片处理失败') }
+}
+const editingLoc = computed(() => (editId.value ? (store.live.locations || []).find((x) => x.id === editId.value) : null))
+watch(() => (store.live.locations || []).map((l) => l.id + ':' + (l.photo ? 1 : 0)).join(','), () => {
+  if (viewTab.value === 'map' || viewTab.value === 'wall') autoFetchLocationPhotos()
+})
 const mapEl = ref(null)
 const pgHead = ref(null)
 let mapCtl = null
@@ -45,10 +113,9 @@ async function initMap() {
   initializing = true
   mapLoading.value = true
   try {
-    // 先让首帧渲染完成，再在空闲时拉 SDK（不阻塞主线程）
+    // 先让首帧渲染完成，再在空闲时初始化自绘瓦片地图（高德国内 + ArcGIS 海外混合源，国外地点不再空白）
     await new Promise((r) => idle(r))
-    await loadAMap()
-    mapCtl = await mountMap(mapEl.value)
+    mapCtl = mountCanvasMap(mapEl.value)
     mapReady.value = true
     mapCtl.onPick((ll) => {
       // 搜索状态下点击地图空白处 = 直接退出搜索状态（需求：无需点 X）
@@ -67,7 +134,12 @@ async function initMap() {
       form.value.name = form.value.name || '我的足迹'
       showAdd.value = true
     })
-    if (pendingFocus.value) { focusLocation(pendingFocus.value); pendingFocus.value = null }
+    if (pendingFocus.value) {
+      focusLocation(pendingFocus.value)
+      pendingFocus.value = null
+    } else if (store.live.locations.length) {
+      mapCtl.fitPoints(store.live.locations)
+    }
     // 足迹常驻：地图就绪即把全部已保存足迹铺到地图上，缩放/拖动不消失
     renderFootprints()
     mapZoom.value = Math.round(mapCtl.getZoom() || 12)
@@ -96,6 +168,15 @@ watch(() => store.live.locations.map((l) => [l.id, l.name, l.lat, l.lng].join(':
 const mapZoom = ref(12)
 function zoomStep(d) { if (mapCtl) mapCtl.setZoom(Math.min(18, Math.max(3, Math.round(mapZoom.value) + d))) }
 function onZoomInput(e) { const z = Number(e.target.value); if (mapCtl && z) mapCtl.setZoom(z) }
+
+// ---- 底图切换（v3.2.10）：高德 / Esri 世界街道图，默认高德；全局生效并持久化 ----
+const basemap = ref(getBasemap())
+function chooseBasemap(k) {
+  const next = setBasemap(k)
+  basemap.value = next
+  const info = MAP_BASEMAPS.find((b) => b.key === next)
+  store.showToast('已切换底图：' + (info ? info.label : next))
+}
 
 onMounted(() => {
   // 视口懒加载（rootMargin 提前 200px 预热，进入即秒开）
@@ -139,6 +220,7 @@ onMounted(() => {
   document.addEventListener('eo-esc', onEsc)
   window.addEventListener('resize', placeResults)
   window.addEventListener('scroll', placeResults, true)
+  autoFetchLocationPhotos()
 })
 onUnmounted(() => {
   document.removeEventListener('eo-esc', onEsc)
@@ -299,14 +381,18 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
   <div class="page wide" style="padding:0" @click="onBlankClick">
     <!-- 统一页头：标题 + 搜索 + 模式切换（与其他基础页完全同一套网格与间距） -->
     <div class="map-head-wrap">
-      <PageHeader ref="pgHead" title="足迹" v-model:query="query"
+      <PageHeader ref="pgHead" title="足迹" v-model:query="query" :searchable="viewTab === 'map'"
         :placeholder="searchMode === 'place' ? '搜索地点（如：西湖）' : '搜索我的足迹（名称 / 标签）'"
-        :subtitle="`已记录 ${store.live.locations.length} 枚足迹`"
+        :subtitle="`已记录 ${store.live.locations.length} 枚足迹 · ${viewTab === 'wall' ? '到过的城市自动点亮' : '搜索或点选地图留下足迹'}`"
         @enter="doSearch" @clear="results = []">
         <template #actions>
-          <div class="seg">
+          <div class="seg" v-if="viewTab === 'map'">
             <button :class="{ 'is-on': searchMode === 'place' }" @click="searchMode = 'place'">地点</button>
             <button :class="{ 'is-on': searchMode === 'footprint' }" @click="searchMode = 'footprint'">足迹</button>
+          </div>
+          <div class="seg" role="tablist" aria-label="足迹视图">
+            <button role="tab" :aria-selected="viewTab === 'map'" :class="{ 'is-on': viewTab === 'map' }" @click="switchTab('map')"><Icon name="map-pin" :size="13" /> 足迹地图</button>
+            <button role="tab" :aria-selected="viewTab === 'wall'" :class="{ 'is-on': viewTab === 'wall' }" @click="switchTab('wall')"><Icon name="globe" :size="13" /> 地图墙</button>
           </div>
         </template>
       </PageHeader>
@@ -328,8 +414,13 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
       </div>
       </Teleport>
     </div>
+    <template v-if="viewTab === 'map'">
     <div class="map-stage">
       <div ref="mapEl" style="width:100%;height:100%;border-radius:18px;overflow:hidden"></div>
+      <!-- 底图选择：高德 / 世界街道图（默认高德，全局持久化） -->
+      <div class="map-basemap glass" role="group" aria-label="地图底图">
+        <button v-for="b in MAP_BASEMAPS" :key="b.key" :title="b.hint" :class="{ 'is-on': basemap === b.key }" @click="chooseBasemap(b.key)">{{ b.label }}</button>
+      </div>
       <!-- 骨架屏：SDK 懒加载 / 首帧渲染期间占位，避免空白闪烁 -->
       <div v-if="!mapReady && !loadErr" class="map-skeleton">
         <span class="map-skeleton__ring"></span>
@@ -355,6 +446,10 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
       <!-- 紧凑卡片流：左侧地点标识与名称，右侧时间/坐标，双列自适应铺满一屏 -->
       <div class="loc-grid">
         <div v-for="l in store.live.locations" :key="l.id" class="glass loc-card" @click="openEdit(l)">
+          <div class="loc-card__photo" :class="{ 'is-empty': !l.photo }">
+            <img v-if="l.photo" :src="l.photo" loading="lazy" decoding="async" :alt="l.name" @error="onLocPhotoError(l)" />
+            <span v-else class="loc-card__ph"><Icon name="image" :size="18" /> {{ photoBusy[l.id] ? '正在自动配图…' : '暂无配图 · 点击添加' }}</span>
+          </div>
           <div class="loc-card__top">
             <span class="loc-card__ico"><Icon name="location" :size="15" /></span>
             <span class="loc-card__name">{{ l.name }}</span>
@@ -372,9 +467,24 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
         </div>
       </div>
     </div>
+    </template>
+    <!-- 地图墙（与足迹合并）：嵌入在足迹页内，复用同一套点亮与印章 -->
+    <MapWall v-else embedded />
 
     <Modal :title="editId ? '编辑足迹' : '添加足迹'" :show="showAdd" @close="closeAdd">
       <div v-if="pick" class="muted" style="margin-bottom:8px">坐标：{{ pick.lat.toFixed(5) }}, {{ pick.lng.toFixed(5) }}</div>
+      <div v-if="editId && editingLoc" class="field">
+        <label>地点图片（用于足迹卡片与地图墙展示）</label>
+        <div class="loc-photo-edit">
+          <img v-if="editingLoc.photo" :src="editingLoc.photo" alt="" loading="lazy" />
+          <span v-else class="loc-photo-edit__empty">{{ photoBusy[editingLoc.id] ? '正在自动配图…' : '暂无图片' }}</span>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+          <button class="btn sm ghost" :disabled="photoBusy[editingLoc.id]" @click="fetchLocPhoto(editingLoc, false)"><Icon name="spark" :size="13" /> 自动配图</button>
+          <label class="btn sm ghost" style="cursor:pointer"><Icon name="upload" :size="13" /> 上传图片<input type="file" accept="image/*" hidden @change="(e) => { uploadLocPhoto(editingLoc, e.target.files && e.target.files[0]); e.target.value = '' }" /></label>
+          <button v-if="editingLoc.photo" class="btn sm ghost" @click="store.updateLocation(editingLoc.id, { photo: '', photoSource: '' }); store.showToast('已移除地点图片')"><Icon name="trash" :size="13" /> 移除</button>
+        </div>
+      </div>
       <div class="field"><label>名称</label><input v-model="form.name" /></div>
       <div class="field"><label>日期</label><input type="date" v-model="form.date" /></div>
       <div class="field"><label>备注</label><textarea v-model="form.note"></textarea></div>
@@ -451,6 +561,20 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
 /* 统一页头与地图舞台的内边距，与其他基础页完全一致 */
 .map-head-wrap { padding: 22px 28px 0; }
 .map-stage { position: relative; height: 46vh; margin: 0 28px; }
+/* 底图切换（地图左上角悬浮胶囊） */
+.map-basemap {
+  position: absolute; left: 14px; top: 14px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+  border-radius: 999px; border: 1px solid var(--eo-glass-border);
+}
+.map-basemap button {
+  border: 0; background: transparent; color: var(--eo-ink-soft);
+  font: inherit; font-size: 12px; font-weight: 600; padding: 6px 12px; min-height: 30px;
+  border-radius: 999px; cursor: pointer; white-space: nowrap;
+  transition: background .18s ease, color .18s ease;
+}
+.map-basemap button:hover { color: var(--eo-ink); }
+.map-basemap button.is-on { background: var(--eo-primary); color: #fff; }
 /* 缩放条（地图右下角，竖排） */
 .map-zoom {
   position: absolute; right: 14px; bottom: 16px; z-index: 6;
@@ -470,7 +594,7 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
 @media (max-width: 899px) { .map-zoom { right: 10px; bottom: 12px; } .map-zoom__range { height: 64px; } }
 @media (max-width: 899px) {
   .map-head-wrap { padding: 16px 16px 0; }
-  .map-stage { margin: 0 16px; }
+  .map-stage { margin: 0 16px; height: clamp(180px, 32vh, 260px); }
   /* 地点 / 足迹 切换并入搜索栏同一行，取消单独占一行的臃肿布局 */
   .map-head-wrap :deep(.pg-head__id) { flex: 1 1 100%; }
   .map-head-wrap :deep(.pg-head__search) { flex: 1 1 auto; width: auto; min-width: 0; }
@@ -482,7 +606,16 @@ const relatedForDetail = computed(() => (detailLoc.value ? store.relatedEntities
 /* 足迹紧凑卡片流：双列自适应，一屏可见更多足迹 */
 .loc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(272px, 1fr)); gap: 10px; padding: 0 28px 28px; }
 @media (max-width: 899px) { .loc-grid { padding: 0 16px 24px; } }
-.loc-card { padding: 10px 12px; border-radius: 14px; cursor: pointer; }
+.loc-card { padding: 10px 12px; border-radius: 14px; cursor: pointer; overflow: hidden; }
+.loc-card__photo { margin: -10px -12px 8px; height: 112px; overflow: hidden; background: var(--eo-chip); position: relative; }
+.loc-card__photo img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .35s cubic-bezier(.22,.61,.36,1); }
+.loc-card:hover .loc-card__photo img { transform: scale(1.035); }
+.loc-card__photo.is-empty { background: linear-gradient(120deg, var(--eo-chip), var(--eo-glass), var(--eo-chip)); background-size: 200% 100%; }
+.loc-card__ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 11.5px; color: var(--eo-ink-faint); }
+.loc-photo-edit { position: relative; height: 150px; border-radius: 12px; overflow: hidden; background: var(--eo-chip); border: 1px solid var(--eo-glass-border); display: flex; align-items: center; justify-content: center; }
+.loc-photo-edit img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.loc-photo-edit__empty { font-size: 12px; color: var(--eo-ink-faint); }
+@media (prefers-reduced-motion: reduce) { .loc-card__photo img, .loc-card:hover .loc-card__photo img { transition: none; transform: none; } }
 .loc-card__top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .loc-card__ico {
   width: 28px; height: 28px; border-radius: 9px; flex: none;

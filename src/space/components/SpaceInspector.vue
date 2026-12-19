@@ -10,7 +10,7 @@ const props = defineProps({
   ws: { type: Object, required: true },
   ui: { type: Object, required: true }
 })
-const emit = defineEmits(['edit', 'layout', 'delete-selected', 'group', 'duplicate', 'fit', 'reset',
+const emit = defineEmits(['edit', 'layout', 'delete-selected', 'group', 'duplicate', 'fit', 'fit-portrait', 'fit-landscape', 'reset',
   'import-folder', 'import-files', 'import-files-bg', 'new-space', 'enter-space', 'stress', 'toast'])
 
 // 画布设置面板：默认全部收起，展开状态记忆在本地
@@ -362,7 +362,8 @@ function applySpacing() {
             <button class="switch" :class="{ on: ws.settings.minimap }" @click="ws.settings.minimap = !ws.settings.minimap; ws.touch('minimap')"></button>
           </div>
           <div class="btn-row">
-            <button class="btn sm" @click="emit('fit')">适应全部</button>
+            <button class="btn sm" title="两列排布并完整显示" @click="emit('fit-portrait')">适应竖屏</button>
+            <button class="btn sm" title="还原横屏布局并完整显示" @click="emit('fit-landscape')">适应横屏</button>
             <button class="btn sm" @click="emit('reset')">重置视口</button>
           </div>
           <div class="stat-grid">

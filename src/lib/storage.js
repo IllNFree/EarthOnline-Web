@@ -143,6 +143,8 @@ function eachMedia(state, fn) {
   walk(state.photos, 'dataUrl', 'photo')
   walk(state.items, 'cover', 'item')
   walk(state.collections, 'cover', 'col')
+  walk(state.locations, 'photo', 'loc')
+  walk(state.photos, 'thumb', 'pthumb')
   if (state.profile && state.profile.avatarData) fn(state.profile, 'avatarData', mediaKey('profile', 'avatar'))
   if (typeof state.wallpaper === 'string' && state.wallpaper) fn(state, 'wallpaper', mediaKey('state', 'wallpaper'))
 }

@@ -1058,12 +1058,178 @@ async function fetchCoverImage(startUrl) {
   }
 }
 
+// v3.1.2：轻量版链接导入 —— 从公开 HTML 提取标题/价格/封面/平台（不登录、不绕过平台风控）
+function metaClickTitle(raw) {
+  return decodeHtmlEntities(String(raw || '').replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .replace(/\s*[|｜\-–—_]\s*(淘宝网|淘宝|天猫|京东|拼多多|1688|抖音商城|小红书|苏宁易购|Amazon\.com|亚马逊).*$/i, '')
+    .trim()
+    .slice(0, 160)
+}
+function metaPrice(v) {
+  if (v === null || v === undefined) return null
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null
+  const m = String(v).replace(/,/g, '').trim().match(/\d+(?:\.\d+)?/)
+  if (!m) return null
+  const n = Number(m[0])
+  return Number.isFinite(n) && n >= 0 && n <= 1e9 ? Math.round(n * 100) / 100 : null
+}
+function metaWalkLd(node, out) {
+  if (!node) return
+  if (Array.isArray(node)) { node.forEach((n) => metaWalkLd(n, out)); return }
+  if (typeof node !== 'object') return
+  const types = Array.isArray(node['@type']) ? node['@type'].map(String) : [String(node['@type'] || '')]
+  if (types.some((t) => /product/i.test(t))) {
+    if (!out.title && node.name) out.title = String(node.name)
+    const images = node.image
+    if (!out.image && images) {
+      if (typeof images === 'string') out.image = images
+      else if (Array.isArray(images)) {
+        const first = images.find((x) => typeof x === 'string') || images.find((x) => x && typeof x === 'object' && x.url)
+        if (first) out.image = typeof first === 'string' ? first : first.url
+      } else if (images && typeof images === 'object' && images.url) out.image = String(images.url)
+    }
+    const offers = Array.isArray(node.offers) ? node.offers : (node.offers ? [node.offers] : [])
+    for (const o of offers) {
+      if (!o || typeof o !== 'object') continue
+      const p = o.price !== undefined ? o.price : (o.lowPrice !== undefined ? o.lowPrice : (o.highPrice !== undefined ? o.highPrice : (o.priceSpecification && o.priceSpecification.price)))
+      if (out.price === null && p !== undefined && p !== null && p !== '') out.price = metaPrice(p)
+      if (!out.currency && o.priceCurrency) out.currency = String(o.priceCurrency)
+    }
+  }
+  Object.keys(node).forEach((k) => { if (node[k] && typeof node[k] === 'object') metaWalkLd(node[k], out) })
+}
+function metaPlatform(finalUrl) {
+  let host = ''
+  try { host = new URL(finalUrl).hostname.toLowerCase() } catch (e) {}
+  if (/(^|\.)taobao\.com$/.test(host)) return '淘宝'
+  if (/(^|\.)tmall\.com$/.test(host)) return '天猫'
+  if (/(^|\.)jd\.com$|(^|\.)3\.cn$/.test(host)) return '京东'
+  if (/(^|\.)pinduoduo\.com$|(^|\.)yangkeduo\.com$/.test(host)) return '拼多多'
+  if (/(^|\.)1688\.com$/.test(host)) return '1688'
+  if (/(^|\.)douyin\.com$|(^|\.)jinritemai\.com$/.test(host)) return '抖音商城'
+  if (/(^|\.)xiaohongshu\.com$|(^|\.)xhslink\.com$/.test(host)) return '小红书'
+  if (/(^|\.)suning\.com$/.test(host)) return '苏宁易购'
+  if (/(^|\.)amazon\.[a-z.]+$/.test(host)) return '亚马逊'
+  return '网页链接'
+}
+function metaIsImageUrl(url) {
+  try {
+    const u = new URL(String(url))
+    return /\.(png|jpe?g|webp|gif|bmp|avif|svg)(\?|#|$)/i.test(u.pathname + u.search)
+  } catch (e) { return false }
+}
+function metaImageDirect(target) {
+  let title = '图片'
+  try {
+    const u = new URL(target)
+    const base = u.pathname.split('/').filter(Boolean).pop() || ''
+    title = decodeURIComponent(base).replace(/\.[a-z0-9]{2,5}$/i, '') || '图片'
+  } catch (e) {}
+  return { ok: true, url: target, platformLabel: '图片链接', siteName: '', title, price: null, currency: 'CNY', image: target, isImage: true }
+}
+function parseProductMetaHtml(html, baseUrl, finalUrl) {
+  const text = String(html || '')
+  const tags = text.match(/<meta\b[^>]*>/gi) || []
+  const meta = {}
+  for (const tag of tags) {
+    const key = (attrOf(tag, 'property') || attrOf(tag, 'name') || attrOf(tag, 'itemprop')).trim().toLowerCase()
+    const content = attrOf(tag, 'content')
+    if (key && content && meta[key] === undefined) meta[key] = content
+  }
+  let title = meta['og:title'] || meta['twitter:title'] || meta['title'] || ''
+  if (!title) {
+    const m = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    if (m) title = m[1]
+  }
+  let image = meta['og:image:secure_url'] || meta['og:image:url'] || meta['og:image'] || meta['twitter:image'] || meta['twitter:image:src'] || meta['image'] || ''
+  let price = metaPrice(meta['product:price:amount'] !== undefined ? meta['product:price:amount'] : (meta['og:price:amount'] !== undefined ? meta['og:price:amount'] : (meta['price'] !== undefined ? meta['price'] : meta['product:price'])))
+  let currency = meta['product:price:currency'] || meta['og:price:currency'] || ''
+  const ld = { title: '', image: '', price: null, currency: '' }
+  const blocks = text.match(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || []
+  for (const block of blocks) {
+    const body = block.replace(/^<script\b[^>]*>/i, '').replace(/<\/script>$/i, '').trim()
+    if (!body) continue
+    try { metaWalkLd(JSON.parse(body), ld) } catch (e) {
+      try { const s = body.indexOf('{'), e2 = body.lastIndexOf('}'); if (s >= 0 && e2 > s) metaWalkLd(JSON.parse(body.slice(s, e2 + 1)), ld) } catch (e3) {}
+    }
+  }
+  if (!metaClickTitle(title) && ld.title) title = ld.title
+  if (!image && ld.image) image = ld.image
+  if (price === null && ld.price !== null) price = ld.price
+  if (!currency && ld.currency) currency = ld.currency
+  if (!image) {
+    const lt = text.match(/<link\b[^>]*rel\s*=\s*["'][^"']*image_src[^"']*["'][^>]*>/i)
+    if (lt) image = attrOf(lt[0], 'href')
+  }
+  if (price === null) {
+    const m = text.match(/"(?:salePrice|currentPrice|lowPrice|price)"\s*:\s*"?(\d+(?:\.\d{1,2})?)"?/i)
+    if (m) price = metaPrice(m[1])
+  }
+  if (price === null) {
+    const m = text.match(/[¥￥]\s*(\d[\d,]*(?:\.\d{1,2})?)/)
+    if (m) price = metaPrice(m[1])
+  }
+  try { if (image) image = new URL(decodeHtmlEntities(image), finalUrl || baseUrl).toString() } catch (e) { image = '' }
+  const platformLabel = metaPlatform(finalUrl || baseUrl)
+  return {
+    ok: true,
+    url: finalUrl || baseUrl,
+    platformLabel,
+    siteName: decodeHtmlEntities(meta['og:site_name'] || '') || platformLabel,
+    title: metaClickTitle(title) || metaClickTitle(ld.title),
+    price: price === null ? null : price,
+    currency: currency || 'CNY',
+    image: /^https?:\/\//i.test(image) ? image : '',
+    isImage: false
+  }
+}
+async function fetchProductMetaInfo(startUrl) {
+  const start = publicHttpUrl(startUrl)
+  if (!start) return { ok: false, error: '链接不合法或指向内网地址' }
+  if (metaIsImageUrl(start.toString())) return metaImageDirect(start.toString())
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), COVER_TIMEOUT_MS)
+  try {
+    let current = start.toString()
+    for (let hop = 0; hop <= COVER_MAX_REDIRECTS; hop += 1) {
+      const target = publicHttpUrl(current)
+      if (!target) return { ok: false, error: '链接跳转不合法' }
+      const res = await fetch(target.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { 'User-Agent': COVER_UA, Accept: 'text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.6' }
+      })
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location')
+        if (!location) return { ok: false, error: '页面重定向失败' }
+        current = new URL(location, target).toString()
+        continue
+      }
+      if (!res.ok) return { ok: false, error: '目标页面返回 HTTP ' + res.status }
+      const type = String(res.headers.get('content-type') || '').toLowerCase()
+      if (type.startsWith('image/')) return metaImageDirect(target.toString())
+      if (type && !type.includes('html') && !type.startsWith('text/')) return { ok: false, error: '该链接不是网页或图片' }
+      const html = await readHtmlLimited(res)
+      if (!html) return { ok: false, error: '页面过大或为空' }
+      return parseProductMetaHtml(html, target.toString(), target.toString())
+    }
+    return { ok: false, error: '重定向次数过多' }
+  } catch (err) {
+    return { ok: false, error: err && err.name === 'AbortError' ? '解析超时' : '无法读取目标页面' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // ===== 入口：每次请求复用同一 handler 实例（密钥/限流缓存挂在闭包里） =====
 function createHandler({ store, env = process.env, logger = console, db = null }) {
   const keyCache = new Map()
   const rateBuckets = new Map()
   const coverBuckets = new Map()
   const coverCache = new Map()
+  const productCache = new Map()
   let warnedDevKey = false
 
   // 封面缓存：1 小时有效、最多 200 条；命中时 ok 与 url 直接返回，null 结果也缓存。
@@ -1439,6 +1605,23 @@ function createHandler({ store, env = process.env, logger = console, db = null }
       }
       writeCoverCache(cacheKey, image)
       return json(200, { ok: Boolean(image), url: image || null }, cors)
+    }
+
+    // v3.1.2：轻量版链接导入 —— 只读公开页面元数据（标题/价格/封面/平台）
+    if (method === 'GET' && path === '/api/product-meta') {
+      checkRateLimit(clientIpOf(headers, event), coverBuckets, COVER_RATE_MAX)
+      const target = publicHttpUrl(String((query && query.url) || '').trim())
+      if (!target) throw new HttpError(400, '链接不合法或指向内网地址')
+      const cacheKey = target.toString()
+      const hit = productCache.get(cacheKey)
+      if (hit && Date.now() < hit.expireAt) return json(200, hit.data, cors)
+      const data = await fetchProductMetaInfo(cacheKey)
+      productCache.set(cacheKey, { expireAt: Date.now() + 60 * 60 * 1000, data })
+      if (productCache.size > 200) {
+        const firstKey = productCache.keys().next().value
+        if (firstKey !== undefined) productCache.delete(firstKey)
+      }
+      return json(200, data, cors)
     }
 
     if (method === 'POST' && path === '/api/auth/register') {

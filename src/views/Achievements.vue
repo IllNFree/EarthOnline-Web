@@ -15,13 +15,20 @@ const unlockedMap = computed(() => {
   ;(store.data.achievements || []).forEach((a) => { m[a.key] = a.unlockedAt || '' })
   return m
 })
-const unlockedCount = computed(() => store.data.achievements.length)
+// 只统计当前成就清单内的已解锁项：已下线成就的历史记录仍保留在存档中，但不计入完成度
+const unlockedCount = computed(() => ACHIEVEMENTS.reduce((n, a) => n + (unlockedMap.value[a.key] ? 1 : 0), 0))
 const pct = computed(() => Math.round((unlockedCount.value / ACHIEVEMENTS.length) * 100))
 
-// 分类（视图层派生，不动契约文件）：按图标与 key 前缀归类
+// 分类（视图层派生，不动契约文件）：旧版按图标归类，新增带分类前缀的 Web 专属成就
 function catOf(a) {
-  if (a.key.startsWith('web_')) return 'web'
-  if (a.key.startsWith('egg') || a.key === 'walmart_egg') return 'egg'
+  if (a.icon === 'egg' || a.key.startsWith('egg') || a.key === 'walmart_egg') return 'egg'
+  if (a.key.startsWith('web_')) {
+    if (a.key.startsWith('web_ledger_')) return 'ledger'
+    if (a.key.startsWith('web_photo_')) return 'photo'
+    if (a.key === 'web_music_first' || a.key === 'web_music_ten') return 'music'
+    if (a.key.startsWith('web_steam_')) return 'steam'
+    return 'web'
+  }
   if (a.icon === 'flag') return 'task'
   if (a.icon === 'note') return 'memo'
   if (a.icon === 'backpack' || a.icon === 'star') return 'pack'
@@ -32,6 +39,10 @@ function catOf(a) {
 const CATS = [
   { key: 'all', label: '全部' },
   { key: 'web', label: 'Web 专属' },
+  { key: 'ledger', label: '记账' },
+  { key: 'photo', label: '相册' },
+  { key: 'music', label: '音乐' },
+  { key: 'steam', label: 'Steam' },
   { key: 'task', label: '任务' },
   { key: 'memo', label: '笔记' },
   { key: 'pack', label: '背包' },
@@ -112,7 +123,7 @@ function unlockRickroll() {
     <!-- 分类 Tab -->
     <div class="row wrap" style="gap:6px;margin:12px 0 8px">
       <button v-for="c in CATS" :key="c.key" class="chip" :style="tab === c.key ? 'background:var(--eo-primary);color:#fff' : ''" @click="tab = c.key">
-        {{ c.label }}<span v-if="c.key !== 'all'" class="muted" style="margin-left:2px"> {{ counts[c.key] || 0 }}</span>
+        {{ c.label }}<span v-if="c.key !== 'all'" :style="{ marginLeft: '2px', opacity: tab === c.key ? 0.8 : 0.55 }"> {{ counts[c.key] || 0 }}</span>
       </button>
     </div>
     <div class="row between" style="margin-bottom:10px">

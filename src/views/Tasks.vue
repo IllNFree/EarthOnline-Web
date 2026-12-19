@@ -8,10 +8,12 @@ import { BI_LINK_TYPES } from '../lib/bilink.js'
 import Icon from '../components/Icon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import TaskNode from '../components/TaskNode.vue'
+import { useSortable, sortByOrder } from '../lib/sortable.js'
 import Modal from '../components/GlassBottomSheet.vue'
 import EntitySearchDialog from '../components/EntitySearchDialog.vue'
 import EntityRelationsPanel from '../components/EntityRelationsPanel.vue'
 import EmptyState from '../components/EmptyState.vue'
+import CategoryManager from '../components/CategoryManager.vue'
 
 const store = useAppStore()
 const dialog = useDialogStore()
@@ -37,12 +39,15 @@ const batchMode = ref(false)
 const selected = ref(new Set())
 const kw = ref('')
 const filterTag = ref('')
-// v3.1.0：全库标签候选（任务页按标签筛选）
+// v3.1.0：全库标签候选（任务页按标签筛选）；v3.2.0 并入标签池（管理标签新增的空标签也展示）
 const allTags = computed(() => {
   const set = new Set()
+  ;(store.data.taskTags || []).forEach((tag) => set.add(tag))
   store.live.tasks.forEach((t) => (t.tags || []).forEach((tag) => set.add(tag)))
   return Array.from(set).sort()
 })
+watch(allTags, (list) => { if (filterTag.value && !list.includes(filterTag.value)) filterTag.value = '' })
+const tagMgrOpen = ref(false)
 function taskMatch(t) {
   const q = kw.value.trim().toLowerCase()
   if (q && !((t.title || '').toLowerCase().includes(q) || (t.tags || []).join(' ').toLowerCase().includes(q))) return false
@@ -69,14 +74,36 @@ function openEditor(task, parentId) {
   showAdd.value = true
 }
 
-const dailyTasks = computed(() => store.live.tasks.filter((t) => t.taskKind !== 'todo' && !t.parentId))
-const todoTasks = computed(() => store.live.tasks.filter((t) => t.taskKind === 'todo'))
+const dailyTasks = computed(() => sortByOrder(store.live.tasks.filter((t) => t.taskKind !== 'todo' && !t.parentId)))
+const todoTasks = computed(() => sortByOrder(store.live.tasks.filter((t) => t.taskKind === 'todo')))
 // 孤儿任务（父已删但自身在）：当根渲染，避免消失
 const orphans = computed(() => {
   const ids = new Set(store.live.tasks.map((t) => t.id))
   return store.live.tasks.filter((t) => t.parentId && !ids.has(t.parentId) && t.taskKind !== 'todo')
 })
-const roots = computed(() => dailyTasks.value.concat(orphans.value))
+const roots = computed(() => sortByOrder(dailyTasks.value.concat(orphans.value)))
+
+// v3.1.1：任务拖动排序（根任务 / Todo 卡片；子任务在 TaskNode 内同级排序）
+const rootListRef = ref(null)
+const todoListRef = ref(null)
+const taskDragDisabled = computed(() => batchMode.value || !!kw.value.trim() || !!filterTag.value || hideDone.value)
+useSortable(rootListRef, {
+  direct: true,
+  disabled: () => taskDragDisabled.value || tab.value !== 'daily',
+  onReorder: (ids) => {
+    store.pushHistory()
+    store.reorderEntities('task', ids)
+    store.showToast('任务顺序已更新')
+  }
+})
+useSortable(todoListRef, {
+  disabled: () => taskDragDisabled.value || tab.value !== 'todo',
+  onReorder: (ids) => {
+    store.pushHistory()
+    store.reorderEntities('task', ids)
+    store.showToast('待办顺序已更新')
+  }
+})
 function visibleRoots() { return (hideDone.value ? roots.value.filter((t) => t.status !== 'done') : roots.value).filter(taskMatch) }
 function visibleTodo() { return (hideDone.value ? todoTasks.value.filter((t) => t.status !== 'done') : todoTasks.value).filter(taskMatch) }
 function statusLabel(s) { return (TASK_STATUS[s] || {}).label || s }
@@ -166,15 +193,16 @@ function batchExport() {
           <button :class="{ 'is-on': tab === 'daily' }" @click="tab = 'daily'">日常</button>
           <button :class="{ 'is-on': tab === 'todo' }" @click="tab = 'todo'">Todo</button>
         </div>
-        <select v-model="filterTag" class="chip" title="按标签筛选">
-          <option value="">全部标签</option>
-          <option v-for="tag in allTags" :key="tag" :value="tag">{{ tag }}</option>
-        </select>
+        <button class="chip" :class="{ 'is-on': !filterTag }" @click="filterTag = ''">全部标签</button>
+        <button v-for="tag in allTags" :key="tag" class="chip" :class="{ 'is-on': filterTag === tag }" @click="filterTag = filterTag === tag ? '' : tag">
+          <Icon name="tag" :size="12" /> {{ tag }}
+        </button>
         <button class="chip" :class="{ 'is-on': hideDone }" @click="hideDone = !hideDone">
           <Icon name="checklist" :size="14" /> 隐藏已完成
         </button>
       </template>
       <template #tools>
+        <button class="chip" title="管理标签：新增 / 重命名 / 删除" @click="tagMgrOpen = true"><Icon name="tag" :size="13" /> 管理标签</button>
         <button class="chip" @click="batchMode = !batchMode"><Icon name="layers" :size="14" /> 批量</button>
       </template>
     </PageHeader>
@@ -182,7 +210,9 @@ function batchExport() {
     <!-- 日常：主/支线合并，父子嵌套树 -->
     <div v-if="tab === 'daily'">
       <template v-if="!batchMode">
-        <TaskNode v-for="t in visibleRoots()" :key="t.id" :task="t" :depth="0" />
+        <div ref="rootListRef">
+          <TaskNode v-for="t in visibleRoots()" :key="t.id" :task="t" :depth="0" />
+        </div>
       </template>
       <template v-else>
         <div v-for="t in store.live.tasks.filter((x) => x.taskKind !== 'todo' && taskMatch(x))" :key="t.id" class="glass list-item" @click="toggleSelect(t.id)">
@@ -208,8 +238,8 @@ function batchExport() {
           <span class="todo-summary__title">待办清单</span>
           <span class="muted">{{ visibleTodo().filter((t) => t.status !== 'done').length }} 项待完成 / 共 {{ visibleTodo().length }} 项</span>
         </div>
-        <div class="todo-list">
-          <div v-for="t in visibleTodo()" :key="t.id" class="glass card todo-card" :class="{ 'is-done': t.status === 'done' }">
+        <div class="todo-list" ref="todoListRef">
+          <div v-for="t in visibleTodo()" :key="t.id" :data-sort-id="t.id" class="glass card todo-card" :class="{ 'is-done': t.status === 'done' }">
             <button class="todo-card__check" :class="{ on: t.status === 'done' }" :title="t.status === 'done' ? '标记未完成' : '标记完成'"
               @pointerdown.stop @click.stop="toggleTodoDone(t)">
               <Icon v-if="t.status === 'done'" name="check" :size="13" />
@@ -292,6 +322,10 @@ function batchExport() {
     </Modal>
 
     <EntitySearchDialog :source-type="relType" :source-id="relId" :show="relShow" @close="relShow = false" />
+
+    <CategoryManager :show="tagMgrOpen" title="管理标签" :tabs="[{ key: 'task', label: '标签' }]"
+      hint="新增的标签会显示在筛选栏；重命名或删除会同步更新已用该标签的任务 / 待办。"
+      @close="tagMgrOpen = false" />
   </div>
 </template>
 

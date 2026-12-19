@@ -130,9 +130,11 @@ function applyDashboard(ws) {
     moved++
   })
   const welcome = ws.nodeById('n_welcome')
-  if (welcome) {
+  // 只归位真正的说明卡（note / memo）；避免旧存档里被误转成统计面板的 n_welcome 被当成欢迎卡移走
+  if (welcome && (welcome.kind === 'note' || welcome.kind === 'memo')) {
     welcome.x = 0; welcome.y = 0; welcome.w = 260; welcome.h = 200
     welcome.body = WELCOME_BODY
+    if (welcome.kind === 'memo') welcome.text = WELCOME_BODY
     moved++
   }
   const entries = ws.nodes
@@ -143,10 +145,35 @@ function applyDashboard(ws) {
     n.y = 222 + i * 116
     n.w = 240
     n.h = 104
-    n.color = BAND_COLORS[i % BAND_COLORS.length]
+    // 保留空间入口已有的主题色（如旅行蓝 / 地图墙橙），仅在缺色时用生活条带配色
+    if (!n.color) n.color = BAND_COLORS[i % BAND_COLORS.length]
     moved++
   })
   return moved
+}
+
+// v3.2.4：补回缺失的默认首页卡片（12 张仪表盘卡片）
+// 背景：v3.2.2 误把种子欢迎卡设为 memo，导致部分存档只播种了 4 空间 + 数据可视化 + 天气 共 6 张。
+// 幂等：root.homeCardsV324 标记后不再执行；只补缺失的默认卡片，不动用户自建卡片。
+function restoreHomeCardsV324(ws) {
+  const root = ws.spaces && ws.spaces.root
+  if (!root || root.homeCardsV324) return 0
+  let added = 0
+  HOME_ITEMS.forEach((it) => {
+    const exists = ws.nodes.some((x) => {
+      if (x.spaceId !== 'root' || x.kind !== it.kind) return false
+      if (it.panelKind) return x.panelKind === it.panelKind
+      if (it.cardKind) return x.cardKind === it.cardKind
+      return false
+    })
+    if (exists) return
+    ws.addNode(Object.assign({ spaceId: 'root', silent: true }, it))
+    added++
+  })
+  // 有补充卡片时按默认仪表盘归位（12 卡片位置 + 空间入口生活条带）
+  if (added) applyDashboard(ws)
+  root.homeCardsV324 = true
+  return added
 }
 
 export function layoutDashboard(ws, { force = false } = {}) {
@@ -203,7 +230,8 @@ function tidyHomeV3(ws) {
   if (!root || root.homeV3) return 0
   let changed = 0
   const welcome = ws.nodeById('n_welcome')
-  const memos = ws.nodes.filter((n) => n.spaceId === 'root' && n.kind === 'memo')
+  // 排除 id 为 n_welcome 的种子欢迎卡，避免它被当成普通便利贴转成统计面板
+  const memos = ws.nodes.filter((n) => n.spaceId === 'root' && n.kind === 'memo' && n.id !== 'n_welcome')
   const kill = new Set()
   memos.forEach((m, i) => {
     const txt = String(m.text || m.body || '').trim()
@@ -248,6 +276,46 @@ function tidyHomeV3(ws) {
   return changed
 }
 
+// v3.2.5：修复部分旧存档里 n_welcome 被 tidyHomeV3 误转成「数据可视化」导致的两处异常：
+// 1) 顶部左侧欢迎卡位置变成空白 / 显示成别的面板；2) 原数据可视化位置空缺。
+// 处理：把 n_welcome 还原为「便利贴」memo，并补齐真正的数据可视化 panel，再按默认仪表盘归位。幂等。
+function repairHomeWelcomeV325(ws) {
+  const root = ws.spaces && ws.spaces.root
+  if (!root || root.homeCardsV326) return 0
+  let changed = 0
+  const w = ws.nodeById('n_welcome')
+  if (w && w.kind === 'memo' && !String(w.text || '').trim()) {
+    // v3.2.5 修复时漏写 text（memo 卡面读取 text 而非 body），导致便利贴空白：补回文案
+    w.title = '便利贴'
+    w.color = CARD_COLORS.memo
+    w.body = WELCOME_BODY
+    w.text = WELCOME_BODY
+    w.x = 0; w.y = 0; w.w = 260; w.h = 200; w.z = 2
+    changed++
+  }
+  if (w && w.kind === 'panel' && w.panelKind === 'stats') {
+    w.kind = 'memo'
+    w.panelKind = ''
+    w.cardKind = ''
+    w.title = '便利贴'
+    w.color = CARD_COLORS.memo
+    // memo 卡面读取 node.text 渲染 Markdown，body 也同步保留兼容旧读取方
+    w.body = WELCOME_BODY
+    w.text = WELCOME_BODY
+    w.x = 0; w.y = 0; w.w = 260; w.h = 200; w.z = 2
+    changed++
+    const hasStats = ws.nodes.some((x) => x.spaceId === 'root' && x.kind === 'panel' && x.panelKind === 'stats' && x.id !== w.id)
+    if (!hasStats) {
+      const item = HOME_ITEMS.find((it) => it.panelKind === 'stats')
+      if (item) { ws.addNode(Object.assign({ spaceId: 'root', silent: true }, item)); changed++ }
+    }
+    applyDashboard(ws)
+  }
+  root.homeCardsV325 = true
+  root.homeCardsV326 = true
+  return changed
+}
+
 // 说明卡改名「便利贴」并把高度收回到 200（否则 258 会压到下方空间卡）
 // 幂等：只认默认标题「无限画布工作区」，用户自己改过的名字不动
 function fixWelcomeCard(ws) {
@@ -269,7 +337,10 @@ export function ensureHomeSpace(ws) {
   if (fixWelcomeCard(ws)) changed = true
   if (purgeMindDemo(ws)) changed = true
   if (tidyLegacyStroke(ws)) changed = true
+  if (restoreHomeCardsV324(ws)) changed = true
+  if (repairHomeWelcomeV325(ws)) changed = true
   if (layoutDashboard(ws)) changed = true
+  if (ws.spaces.root && ws.spaces.root.homeCardsV324 === undefined) ws.spaces.root.homeCardsV324 = true
   if (changed) {
     ws.rebuildIndex()
     ws.touch('home:seed', { index: true })

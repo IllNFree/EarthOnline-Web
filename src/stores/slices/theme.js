@@ -37,7 +37,7 @@ export function createThemeSlice({ data, persist, bumpMilestone, syncAchievement
     r.setProperty('--eo-glass-text-shade', a < 0.42
       ? (dark ? '0 1px 3px rgba(44, 44, 44, .6)' : '0 1px 3px rgba(255,255,255,.75)')
       : 'none')
-    try { document.body.setAttribute('data-photo-frame', data.photoFrame === false ? 'none' : 'frame') } catch (e) {}
+    try { document.body.setAttribute('data-photo-frame', data.photoFrame === true ? 'frame' : 'none') } catch (e) {}
   }
 
   function hexToRgb(hex) {

@@ -47,7 +47,7 @@
   /* 2026-12-07 画布卡片「彩色釉面」：底色随卡片 --accent 变化，这里只定义结构与阴影 */
   --eo-card-radius: 20px;
   --eo-card-pad: 13px 15px 15px;
-  --eo-card-border: color-mix(in srgb, var(--accent, #E8B86D) 24%, transparent);
+  --eo-card-border: color-mix(in srgb, var(--accent, #E8B86D) 36%, rgba(44, 44, 44, 0.16));
   --eo-card-shadow-rest:
     0 1px 2px rgba(20, 18, 14, 0.03),
     0 10px 24px -18px color-mix(in srgb, var(--accent, #E8B86D) 55%, rgba(20, 18, 14, 0.32));
@@ -91,7 +91,7 @@
   --eo-bad: #E8E6E1;
   --eo-chip: rgba(255, 255, 255, 0.08);
   /* 深色卡片：描边提亮，阴影收进暗部 */
-  --eo-card-border: color-mix(in srgb, var(--accent, #E8B86D) 34%, transparent);
+  --eo-card-border: color-mix(in srgb, var(--accent, #E8B86D) 42%, transparent);
   --eo-card-shadow-rest:
     0 1px 2px rgba(0, 0, 0, 0.35),
     0 10px 24px -18px rgba(0, 0, 0, 0.55);
@@ -585,12 +585,40 @@ html[data-has-wallpaper='1'] {
   overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
   padding-bottom: 1px;
 }
+.pg-head__filters > * { flex: 0 0 auto; }
+/* v3.2.11：筛选芯片文字永不折行/竖排，超出由筛选行横向滚动 */
+.pg-head__filters .chip,
+.pg-head__filters .tv-chip,
+.pg-head__filters button { white-space: nowrap; word-break: keep-all; }
 .pg-head__filters::-webkit-scrollbar { display: none; }
+/* v3.2.0：按住鼠标中键可拖动筛选栏横向滑动 */
+.pg-head__filters.mid-dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.pg-head__filters.mid-dragging * { cursor: grabbing !important; }
+/* v3.2.0：页面底部统一批量操作栏（背包 / 笔记等） */
+.page.has-batch-bar { padding-bottom: 96px; }
+.batch-bar {
+  position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 60;
+  max-width: min(760px, calc(100vw - 24px)); width: max-content; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 14px; border-radius: 16px; background: var(--eo-glass-strong); border: 1px solid var(--eo-glass-border);
+  backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: 0 16px 40px -16px rgba(20, 20, 18, .35); font-size: 12px; animation: batch-bar-in .2s cubic-bezier(.2, .8, .3, 1);
+}
+@keyframes batch-bar-in { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@media (prefers-reduced-motion: reduce) { .batch-bar { animation: none; } }
+.batch-bar input, .batch-bar select {
+  border: 1px solid var(--eo-glass-border); background: var(--eo-surface); color: var(--eo-ink);
+  border-radius: 9px; padding: 6px 10px; font-size: 12px; min-height: 34px; max-width: 150px;
+}
+@media (max-width: 899px) { .batch-bar { bottom: calc(env(safe-area-inset-bottom, 0px) + 82px); } }
 .pg-head__tools { flex: none; display: flex; align-items: center; gap: 8px; }
 @media (max-width: 899px) {
   .pg-head__search { width: 100%; flex: 1 1 100%; }
-  /* 移动端取消右侧固定占位，避免挤压搜索框 */
-  .pg-head__actions { min-width: 0; justify-content: flex-start; }
+  /* 移动端取消右侧固定占位，避免挤压搜索框；按钮组可收缩换行（记账页 4 个操作不再溢出） */
+  .pg-head__actions { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
+  /* 竖屏：筛选 chips 占满整行并自动换行完整显示，工具按钮另起一行，避免被挤到截断 */
+  .pg-head__row2 { flex-wrap: wrap; align-items: flex-start; }
+  .pg-head__filters { flex: 1 1 100%; flex-wrap: wrap; overflow-x: visible; row-gap: 8px; padding-bottom: 0; }
+  .pg-head__tools { flex: 1 1 100%; flex-wrap: wrap; }
 }
 /* 筛选芯片的选中态统一（替换各页内联 style 写法） */
 .chip.is-on {
@@ -694,6 +722,13 @@ html[data-has-wallpaper='1'] {
      仅上面的具名控件 + 自带样式的 .btn / .add-btn / .ghost-btn-soft / .seg button 生效，
      页面自定义按钮保持原地反馈，组件也可以用自己的 transform 覆盖。 */
 }
+/* v3.1.1：拖动排序全局反馈样式 */
+.eo-sort-container [data-sort-id] { cursor: grab; }
+.eo-sort-container [data-sort-id]:active { cursor: grabbing; }
+.eo-sort-dragging { opacity: .25 !important; }
+.eo-sort-target { outline: 2px dashed var(--eo-primary); outline-offset: 3px; border-radius: 12px; }
+.eo-sort-ghost { pointer-events: none !important; }
+
 @media (prefers-reduced-motion: reduce) {
   .chip, .side-item, .btn, .add-btn, .ghost-btn-soft, button,
   .glass.card, .glass.list-item, .eo-card.glass, .sp-dom-card {
@@ -750,3 +785,37 @@ html[data-has-wallpaper='1'] {
 @media (max-width: 899px) {
   .page { padding-top: 56px; }
 }
+
+/* ===== v3.2.9 照片相框开关（body[data-photo-frame] 由外观切片写入） ===== */
+/* 画布图片卡：相框开启走组件内白边相纸样式；关闭则去白边/投影，图片圆角直出 */
+body[data-photo-frame='none'] .sp-dom-card.kind-image {
+  background: transparent !important;
+  padding: 0 !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+}
+body[data-photo-frame='none'] .sp-dom-card.kind-image:hover:not(.pressing) { box-shadow: none !important; }
+body[data-photo-frame='none'] .sp-dom-card.kind-image.selected { box-shadow: 0 0 0 1.5px var(--sp-ink, #2C2C2C) !important; }
+body[data-photo-frame='none'] .sp-dom-card.kind-image .cb-img { border-radius: 12px; }
+/* 画布相册面板：网格/瀑布流缩略图跟随相框开关 */
+body[data-photo-frame='frame'] .pn-photo-flow:not(.is-polaroid):not(.is-stack) .pn-photo {
+  background: #fff; padding: 3px; border-radius: 8px;
+  box-shadow: 0 4px 12px -8px rgba(30, 30, 28, .42);
+}
+body[data-photo-frame='frame'] .pn-photo-flow:not(.is-polaroid):not(.is-stack) .pn-photo img { border-radius: 4px; }
+body[data-photo-frame='none'] .pn-photo-flow:not(.is-polaroid):not(.is-stack) .pn-photo {
+  box-shadow: none; background: transparent;
+}
+
+/* v3.2.9 相册缩略图（网格/瀑布流）跟随照片相框开关；拍立得/叠放布局保持自身样式 */
+body[data-photo-frame='frame'] .pw--grid .pw-item,
+body[data-photo-frame='frame'] .pw--masonry .pw-item {
+  background: #fff; padding: 6px 6px 8px; border-radius: 8px;
+  box-shadow: 0 8px 20px -14px rgba(30, 30, 28, .38), 0 1px 0 rgba(255, 255, 255, .7) inset;
+}
+body[data-photo-frame='frame'] .pw--grid .pw-frame,
+body[data-photo-frame='frame'] .pw--masonry .pw-frame { border-radius: 4px; border-color: rgba(0, 0, 0, .05); }
+body[data-photo-frame='none'] .pw--grid .pw-item,
+body[data-photo-frame='none'] .pw--masonry .pw-item { box-shadow: none; }
+body[data-photo-frame='none'] .pw--grid .pw-frame,
+body[data-photo-frame='none'] .pw--masonry .pw-frame { border-color: transparent; }

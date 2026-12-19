@@ -6,6 +6,7 @@ import { useDialogStore } from '../stores/dialog.js'
 import { TASK_STATUS } from '../lib/model.js'
 import Icon from './Icon.vue'
 import MarkdownView from './MarkdownView.vue'
+import { useSortable, sortByOrder } from '../lib/sortable.js'
 
 const props = defineProps({
   task: { type: Object, required: true },
@@ -20,7 +21,17 @@ const openEditor = inject('taskEditor', null)
 
 const open = ref(true)
 const showNote = ref(false)
-const children = computed(() => store.live.tasks.filter((t) => t.parentId === props.task.id))
+const children = computed(() => sortByOrder(store.live.tasks.filter((t) => t.parentId === props.task.id)))
+const childrenRef = ref(null)
+useSortable(childrenRef, {
+  direct: true,
+  disabled: () => props.batch,
+  onReorder: (ids) => {
+    store.pushHistory()
+    store.reorderEntities('task', ids)
+    store.showToast('子任务顺序已更新')
+  }
+})
 
 function statusLabel(s) { return (TASK_STATUS[s] || {}).label || s }
 function toggle() { store.toggleTaskDone(props.task.id); store.showToast('已更新') }
@@ -47,7 +58,7 @@ function addChild() { if (openEditor) openEditor(null, props.task.id) }
 </script>
 
 <template>
-  <div class="tnode" :style="{ marginLeft: depth > 0 ? '22px' : '0' }">
+  <div class="tnode" :data-sort-id="task.id" :style="{ marginLeft: depth > 0 ? '22px' : '0' }">
     <div class="glass list-item" @click="batch ? select() : null">
       <input v-if="batch" type="checkbox" :checked="selectedIds.has(task.id)" @click.stop="select()" />
       <button class="avatar" :class="task.status === 'done' ? 'status-done' : ''" @click.stop="toggle"
@@ -79,7 +90,7 @@ function addChild() { if (openEditor) openEditor(null, props.task.id) }
       <button class="ghost-btn" title="删除" @click.stop="remove"><Icon name="trash" :size="16" /></button>
     </div>
 
-    <div v-if="open && children.length" class="tnode__children">
+    <div v-if="open && children.length" class="tnode__children" ref="childrenRef">
       <TaskNode v-for="c in children" :key="c.id" :task="c" :depth="depth + 1" :batch="batch" :selected-ids="selectedIds" @select="emit('select', $event)" />
     </div>
   </div>

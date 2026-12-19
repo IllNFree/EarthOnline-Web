@@ -5,7 +5,7 @@
 //   第二行：筛选器（横向滚动）| 右侧工具区
 // 搜索框、按钮、筛选器的位置与尺寸在所有页面完全一致。
 import Icon from './Icon.vue'
-import { ref } from 'vue'
+import { ref, onUnmounted } from 'vue'
 
 const props = defineProps({
   title: { type: String, required: true },
@@ -25,6 +25,34 @@ function onClear() {
   emit('update:query', '')
   emit('clear')
 }
+
+// v3.2.0：筛选栏支持按住鼠标中键拖动横向滑动（不干扰左右键点击）
+const filtersEl = ref(null)
+let midDrag = null
+function onFiltersDown(e) {
+  if (e.button !== 1) return
+  const el = filtersEl.value
+  if (!el || el.scrollWidth <= el.clientWidth + 1) return
+  e.preventDefault()
+  midDrag = { startX: e.clientX, startLeft: el.scrollLeft }
+  el.classList.add('mid-dragging')
+  window.addEventListener('mousemove', onFiltersMove)
+  window.addEventListener('mouseup', onFiltersUp)
+}
+function onFiltersMove(e) {
+  if (!midDrag || !filtersEl.value) return
+  filtersEl.value.scrollLeft = midDrag.startLeft - (e.clientX - midDrag.startX)
+}
+function onFiltersUp() {
+  midDrag = null
+  if (filtersEl.value) filtersEl.value.classList.remove('mid-dragging')
+  window.removeEventListener('mousemove', onFiltersMove)
+  window.removeEventListener('mouseup', onFiltersUp)
+}
+onUnmounted(() => {
+  window.removeEventListener('mousemove', onFiltersMove)
+  window.removeEventListener('mouseup', onFiltersUp)
+})
 </script>
 
 <template>
@@ -55,7 +83,7 @@ function onClear() {
     </div>
 
     <div v-if="$slots.filters || $slots.tools" class="pg-head__row2">
-      <div class="pg-head__filters"><slot name="filters" /></div>
+      <div ref="filtersEl" class="pg-head__filters" @mousedown="onFiltersDown"><slot name="filters" /></div>
       <div class="pg-head__tools"><slot name="tools" /></div>
     </div>
   </header>

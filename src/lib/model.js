@@ -2,10 +2,11 @@
 // 字段名严格对齐旧版 earth_data 存档，保证历史数据无缝加载。
 export const APP_INFO = {
   appName: '地球Online',
-  version: '3.1.0',
-  buildDate: '2026-12-01',
+  version: '3.2.0',
+  buildDate: '2026-12-19',
   channel: 'web'
 }
+import { sanitizeLibrary } from './library.js'
 export const STORAGE_KEY = 'earth_data'
 // ---------- v2.1.1 画布精简：堆叠组（Stack Group）----------
 // 旧模型用「画框（whiteboardFrames）」同时承载 分区框 与 堆叠组 两种语义；
@@ -168,6 +169,10 @@ export function defaultProfile() {
 export function defaultBlog() {
   return { posts: [], links: [] }
 }
+// v3.2.0 记账多账本：默认账本 + 自定义账本；分类仍全局共享，记录通过 bookId 归属账本
+export const LEDGER_DEFAULT_BOOK_ID = 'default'
+export const LEDGER_DEFAULT_BOOK = { id: LEDGER_DEFAULT_BOOK_ID, name: '日常账本', color: '#3E5F8A' }
+export const LEDGER_BOOK_COLORS = ['#3E5F8A', '#D99A5B', '#7E9A7E', '#B57BA6', '#6FAFC6', '#C97C6D', '#C9A45C', '#8A7BB8']
 export function defaultState() {
   return {
     version: 3,
@@ -187,6 +192,14 @@ export function defaultState() {
     ledgerOpened: false,
     itemCategories: [],
     collectionCategories: [],
+    // v3.2.11 自定义分类（相册 / 媒体库自定义分类 / 音乐分类）
+    photoAlbums: [],
+    mediaCategories: [],
+    musicCategories: [],
+    // v3.2.0 任务 / 背包 / 笔记标签池（可在页面「管理标签」新增 / 重命名 / 删除）
+    taskTags: [],
+    backpackTags: [],
+    noteTags: [],
     calendarNotes: {},
     aiConfig: { baseUrl: '', apiKey: '', model: '' },
     steam: { apiKey: '', steamId: '', proxy: '', profile: null, bio: '', showcases: [], manualGames: [] },
@@ -195,16 +208,22 @@ export function defaultState() {
     wallpaper: '',
     wallAlpha: 1,
     wallBlur: 0,
+    // v3.2.7：壁纸是否应用到画布（根画布 / 普通空间画布）；默认开启保持原表现
+    wallpaperOnCanvas: true,
     // v2.0.0 P0-6：卡片不透明度出厂默认与 Android 对齐 —— 80%（原 Web 为 50%）
     cardAlpha: 0.8,
     glassAlphaMigrated: true,
     // v2.0.0 一次性迁移标记：把历史用户（含出厂 50%）统一拉到 80% 基线，之后尊重用户手调值
     cardAlphaV2: true,
-    // 模块三：主页图片「相框 / 无边框」偏好（默认相框）
-    photoFrame: true,
+    // 模块三：主页图片「相框 / 无边框」偏好（v3.2.11 起默认关闭）
+    photoFrame: false,
+    photoFrameV2: true,
     // v2.0.0 P0-1：WebDAV 同步水位线，用于拉云备份前的冲突比对（与 Android lastSyncAt 同语义）
     lastSyncAt: '',
-    ledger: { records: [], expenseCategories: [], incomeCategories: [] },
+    ledger: {
+      records: [], expenseCategories: [], incomeCategories: [],
+      books: [{ ...LEDGER_DEFAULT_BOOK }], currentBookId: LEDGER_DEFAULT_BOOK_ID
+    },
     eggs: sanitizeEggs(null),
     // v2.1.0：白板便利贴节点与连线（持久化 + 纳入 WebDAV 同步契约，按主键合并）
     whiteboardNodes: [],
@@ -232,6 +251,8 @@ export function defaultState() {
     pluginSources: [],
     // v2.1.0 模块二：画布数据面板可见性（kind → bool，缺省全开）
     canvasPanels: defaultCanvasPanels(),
+    // v3.2.0：数据面板个性化偏好（如相册面板的图片墙布局 / 数量 / 来源筛选）
+    panelPrefs: {},
     // v2.1.1 画布精简：分区框（Zoning）体系已彻底移除，堆叠组改为节点级元数据（stackId / stackIdx）
     stackMode: 'waterfall',
     cardRadius: 18,
@@ -310,25 +331,81 @@ export const LEDGER_INCOME_PRESET = [
 ]
 export function sanitizeLedger(raw) {
   const d = raw && typeof raw === 'object' ? raw : {}
+  // v3.2.0 多账本：保证默认账本存在；旧记录 / 非法 bookId 统一归入默认账本
+  const booksRaw = arrOf(d.books).filter((b) => b && str(b.id, 40) && str(b.name, 30)).map((b) => ({
+    id: str(b.id, 40), name: str(b.name, 30), color: str(b.color, 20) || '#3E5F8A'
+  }))
+  const books = []
+  const seenBook = new Set()
+  booksRaw.forEach((b) => { if (!seenBook.has(b.id)) { seenBook.add(b.id); books.push(b) } })
+  if (!seenBook.has(LEDGER_DEFAULT_BOOK_ID)) books.unshift({ ...LEDGER_DEFAULT_BOOK })
+  const bookIds = new Set(books.map((b) => b.id))
+  const currentBookId = bookIds.has(str(d.currentBookId, 40)) ? str(d.currentBookId, 40) : books[0].id
   return {
     records: arrOf(d.records).filter((r) => r && typeof r === 'object' && isFinite(Number(r.amount))).map((r) => ({
       id: str(r.id) || uid('led'),
-      type: r.type === 'income' ? 'income' : 'expense',
+      type: r.type === 'income' ? 'income' : (r.type === 'transfer' ? 'transfer' : 'expense'),
       amount: Math.min(99999999, Math.max(0, Number(r.amount))),
       category: str(r.category, 60) || '其他',
       note: str(r.note, 500),
       tags: parseTagsInput(r.tags),
       date: /^\d{4}-\d{2}-\d{2}$/.test(r.date) ? r.date : todayStr(),
+      subtype: str(r.subtype, 20),
+      reimburseStatus: str(r.reimburseStatus, 20),
+      reimburseOf: str(r.reimburseOf, 60),
+      taskId: r.taskId ? str(r.taskId, 80) : null,
+      bookId: bookIds.has(str(r.bookId, 40)) ? str(r.bookId, 40) : LEDGER_DEFAULT_BOOK_ID,
       createdAt: str(r.createdAt, 30) || todayStr()
     })),
-    expenseCategories: arrOf(d.expenseCategories).filter((c) => c && str(c.name)).map((c) => ({ name: str(c.name, 60), icon: str(c.icon, 20) })),
-    incomeCategories: arrOf(d.incomeCategories).filter((c) => c && str(c.name)).map((c) => ({ name: str(c.name, 60), icon: str(c.icon, 20) }))
+    // v3.2.9：分类列表为空（老存档 / 旧格式字符串数组 / 清空后）时自动回落到预设分类，避免「分类管理」一片空白
+    expenseCategories: (() => {
+      const list = arrOf(d.expenseCategories).filter((c) => c && str(c.name)).map((c) => ({ name: str(c.name, 60), icon: str(c.icon, 20) }))
+      return list.length ? list : LEDGER_EXPENSE_PRESET.map((c) => ({ ...c }))
+    })(),
+    incomeCategories: (() => {
+      const list = arrOf(d.incomeCategories).filter((c) => c && str(c.name)).map((c) => ({ name: str(c.name, 60), icon: str(c.icon, 20) }))
+      return list.length ? list : LEDGER_INCOME_PRESET.map((c) => ({ ...c }))
+    })(),
+    books,
+    currentBookId
   }
 }
 
 // ---------- 更新日志（结构化，替代「本次更新/检查更新」） ----------
 // 版本号严格平滑递增：v1.0.0 → v1.0.6 → v1.0.7 … v1.0.9 → v1.1.0 … v1.9.0 → v2.0.0
 export const CHANGELOG = [
+  {
+    version: '3.2.0', date: '2026-12-19',
+    items: [
+      '任务页标签筛选改为横向胶囊 chips 一排（不再使用原生下拉框）',
+      '任务、背包、笔记页均新增「管理标签」：可新增 / 重命名 / 删除标签，重命名与删除自动级联更新任务、待办、物品、收藏、笔记上的标签',
+      '背包、笔记新增批量管理，相册批量操作同步增强：三页统一底部批量栏，支持全选 / 取消全选、批量加标签与批量移除标签（标签可输入或从已有标签选择）、批量删除移入回收站；进入批量模式自动展开全部条目，加标签后留在批量模式、删除后自动退出；修复相册照片勾选状态与选中计数不同步的问题',
+      '相册等页面筛选栏支持按住鼠标中键拖动横向滑动',
+      '音乐播放中全局显示悬浮入口胶囊（标题 + 音波），点击直接进入播放页；进入播放页自动隐藏，画布页自动避开右下角全局地图',
+      '画布卡片清晰度修复：移除常驻合成层，静止与缩放时文字不再发糊，无需鼠标移入才变清晰',
+      '旅行规划：预算环修正为 96px 紧凑圆环 + 图例；地图底图可切换「高德 / 世界街道图」，支持拖动平移与 +/− 缩放',
+      '地图墙 / 足迹：城市名与省份名自动避让不再重叠，支持拖动、滚轮 / 双指 / 按钮缩放与双击复位',
+      '音乐详情页专版：音乐条目改用「想听 / 在听 / 听过 / 搁置」状态与艺人 / 音乐分类，内置迷你播放器；音乐卡双击直达播放页，播放页新增「媒体库音乐」抽屉（点播 / 加入队列 / 存入媒体库）',
+      '记账改版：优先显示「账单明细」；顶部切换「明细 / 统计 / 日历」三视图；统计主图为环形统计图（支出 / 收入切换、空心环 + 图例、金额排序），近 12 个月趋势与柱状图收进统计页；新增日历记账（月历显示每日收支，点选日期查看当天账单并直接按该日期记一笔）',
+      '记账支持多账本：默认「日常账本」+ 最多 12 个自定义账本，可切换 / 新建 / 重命名 / 删除；记一笔可选择归属账本；删除账本时其中的记录自动移入默认账本不丢数据；导出 / 导入 JSON 与 CSV 携带账本信息',
+      '竖屏优化：画布页左上角不再与全局导航按钮重叠；画布右侧「选中 / 画笔 / 更多」与缩放、新增按钮合并为一列不再相互挤压；相册等页面筛选标签在竖屏下换行完整显示不再截断；足迹页地图高度收紧并支持单指纵向滑动页面（横向仍平移地图）',
+      '分类自定义：相册分类、媒体库自定义分类、音乐分类均可新增 / 重命名 / 删除并级联同步条目',
+      '相册：分类筛选芯片文字横向单行不换行；照片裁剪改为「另存为新照片」保留原图',
+      '记账图表与分类恢复马卡龙彩色（环形图 / 图例 / 分类胶囊 / 标签同色）',
+      '照片相框默认关闭（历史存档一次性迁移为关闭，可在设置中重新开启）',
+      '主页卡片可读性：加深次要文字、提高低透明度文字不透明度、卡片描边与卡面更清晰',
+      '页面体验：全局计时跨页面持续；导入备份先校验并预览；卡片详情右侧增强栏；画布可透出全局壁纸',
+      '内容库：照片墙四种布局与灯箱手势缩放；书库 / 媒体库结构化字段与年度回顾；默认子空间改版为旅行规划 / 地图墙，地图墙并入足迹页双标签',
+      '任务 / 待办 / 笔记 / 背包列表支持拖动排序；背包 / 收藏资产卡片重做；AI 中枢合并对话与快捷模式',
+      '竖屏画布顶部工具浮层改为单层居中悬浮胶囊：去掉重复外框与右侧空白，保留全部分组入口，画笔 / 形状弹层居中展开不溢出',
+      '成就更新：移除已下线功能对应的旧成就（自定义看板、回忆相册），新增记账 / 相册 / 音乐 / Steam 成就并补充对应分类；完成度只统计当前成就清单，历史已解锁记录保留不丢',
+      '隐私政策与用户协议更新：补充云账号与云同步、在线音乐 / 书目 / 影视 / 游戏检索、链接元数据、地图底图与天气等第三方数据说明，如实说明导出备份与同步包含完整配置',
+      '快捷键与手势帮助补充竖屏手势与全局搜索；PWA 应用描述与 README 同步当前功能',
+      '导出备份（明文 / 加密）默认去除 AI / Steam API Key，可在设置中勾选包含；WebDAV 与云同步仍保留完整配置；修复 parseBackup 原地修改备份对象的问题',
+      '画布节点成就修复：改为统计实际画布中创建的节点（原统计已下线旧白板数据导致无法达成）；成就页选中分类的计数对比度提升',
+      '记账分类管理：至少保留一个分类，删除最后一个分类时给出提示，避免重载后被预设自动填充造成误解'
+    ]
+  },
   {
     version: '3.1.0', date: '2026-12-01',
     items: [
@@ -630,7 +707,7 @@ export const EGG_COUNTERS = ['blankTitleTries', 'throwbackViewed', 'albumViewed'
 // v2.1.0：Web 专属成就里程碑计数（Web 独有能力，iOS / Windows / Android 不具备）
 export const WEB_MILESTONES = [
   'aiChat', 'toolCall', 'dataImport', 'dragUpload', 'clipboardCatch', 'periodReport',
-  'spaceCreate', 'groupCreate', 'crossSpaceMove', 'aiCard', 'aiSummary', 'musicPlay', 'themeSwitch'
+  'spaceCreate', 'groupCreate', 'crossSpaceMove', 'aiCard', 'aiSummary', 'musicPlay', 'themeSwitch', 'canvasNode'
 ]
 
 export function sanitizeWebMilestones(raw) {
@@ -954,12 +1031,19 @@ function migrateLegacyFrames(raw) {
 export function sanitizeState(raw) {
   if (!raw || typeof raw !== 'object') return defaultState()
   const d = defaultState()
+  // v3.1.1：拖动排序 —— 旧数据缺失 order 时按原数组索引回退，保持原顺序不变
+  const ord = (v, i) => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v))) ? i : Number(v)
+  // v3.1.2：物品/收藏资产字段（价格、购买日期、退役状态），旧数据缺失时为空/未退役
+  const optNum = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v))) ? null : Math.max(0, Number(v))
+  const optDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : ''
+  const optUrl = (v) => { const s = str(v, 2000).trim(); return /^https?:\/\//i.test(s) ? s : '' }
   const s = {
     version: 3,
     birthDate: str(raw.birthDate, 30),
     tagMergeV1: raw.tagMergeV1 === true,
-    tasks: arrOf(raw.tasks).filter((t) => t && typeof t === 'object').map((t) => ({
+    tasks: arrOf(raw.tasks).filter((t) => t && typeof t === 'object').map((t, i) => ({
       id: str(t.id) || uid('task'),
+      order: ord(t.order, i),
       parentId: t.parentId || null,
       category: TASK_CATEGORY[t.category] ? t.category : 'side',
       taskKind: TASK_KIND[t.taskKind] ? t.taskKind : (t.category === 'todo' ? 'todo' : 'task'),
@@ -977,8 +1061,9 @@ export function sanitizeState(raw) {
       linkUrl: str(t.linkUrl, 1000),
       deletedAt: t.deletedAt || null
     })),
-    memos: arrOf(raw.memos).filter((m) => m && typeof m === 'object').map((m) => ({
+    memos: arrOf(raw.memos).filter((m) => m && typeof m === 'object').map((m, i) => ({
       id: str(m.id) || uid('memo'),
+      order: ord(m.order, i),
       title: str(m.title, 200),
       markdown: str(m.markdown, 50000),
       type: MEMO_TYPE[m.type] ? m.type : 'note',
@@ -990,8 +1075,9 @@ export function sanitizeState(raw) {
       updatedAt: str(m.updatedAt, 30) || todayStr(),
       deletedAt: m.deletedAt || null
     })),
-    items: arrOf(raw.items).filter((i) => i && typeof i === 'object').map((i) => ({
+    items: arrOf(raw.items).filter((i) => i && typeof i === 'object').map((i, index) => ({
       id: str(i.id) || uid('item'),
+      order: ord(i.order, index),
       name: str(i.name, 200),
       type: ITEM_TYPE[i.type] ? i.type : 'physical',
       category: str(i.category, 60),
@@ -999,6 +1085,11 @@ export function sanitizeState(raw) {
       description: str(i.description, 20000),
       cover: str(i.cover, 200000),
       tags: parseTagsInput(i.tags),
+      price: optNum(i.price),
+      purchaseDate: optDate(i.purchaseDate),
+      retired: !!i.retired,
+      retiredDate: optDate(i.retiredDate),
+      sourceUrl: optUrl(i.sourceUrl),
       createdAt: str(i.createdAt, 30) || todayStr(),
       deletedAt: i.deletedAt || null
     })),
@@ -1006,8 +1097,9 @@ export function sanitizeState(raw) {
       key: str(a.key), unlockedAt: str(a.unlockedAt, 30) || todayStr()
     })),
     profile: sanitizeProfile(raw.profile, raw),
-    collections: arrOf(raw.collections).filter((c) => c && typeof c === 'object').map((c) => ({
+    collections: arrOf(raw.collections).filter((c) => c && typeof c === 'object').map((c, i) => ({
       id: str(c.id) || uid('col'),
+      order: ord(c.order, i),
       title: str(c.title, 200),
       content: str(c.content, 50000),
       category: str(c.category, 60),
@@ -1017,6 +1109,13 @@ export function sanitizeState(raw) {
         ? { name: str(c.fileMeta.name, 200), mime: str(c.fileMeta.mime, 120), size: Number(c.fileMeta.size) || 0, dataUrl: str(c.fileMeta.dataUrl, 8000000) }
         : null,
       tags: parseTagsInput(c.tags),
+      price: optNum(c.price),
+      purchaseDate: optDate(c.purchaseDate),
+      retired: !!c.retired,
+      retiredDate: optDate(c.retiredDate),
+      sourceUrl: optUrl(c.sourceUrl),
+      // v3.2.0 书库/媒体库增强：结构化字段（与旧 tags 双向同步，缺失时给默认值）
+      ...sanitizeLibrary(c),
       createdAt: str(c.createdAt, 30) || todayStr(),
       deletedAt: c.deletedAt || null
     })),
@@ -1039,13 +1138,27 @@ export function sanitizeState(raw) {
       date: /^\d{4}-\d{2}-\d{2}$/.test(l.date) ? l.date : todayStr(),
       note: str(l.note, 20000),
       tags: parseTagsInput(l.tags),
+      // v3.2.0 足迹配图 / 行政区划 / 收藏
+      photo: str(l.photo, 3000000),
+      photoSource: str(l.photoSource, 200),
+      city: str(l.city, 60),
+      province: str(l.province, 60),
+      country: str(l.country, 60),
+      favorite: !!l.favorite,
       deletedAt: l.deletedAt || null
     })),
-    photos: arrOf(raw.photos).filter((p) => p && typeof p === 'object' && String(p.dataUrl || '').startsWith('data:')).map((p) => ({
+    photos: arrOf(raw.photos).filter((p) => p && typeof p === 'object' && String(p.dataUrl || '').startsWith('data:')).map((p, i) => ({
       id: str(p.id) || uid('photo'),
+      order: ord(p.order, i),
       name: str(p.name, 120),
       category: str(p.category, 60),
       dataUrl: str(p.dataUrl, 3000000),
+      thumb: str(p.thumb, 400000),
+      width: Number(p.width) || 0,
+      height: Number(p.height) || 0,
+      favorite: !!p.favorite,
+      album: str(p.album, 60),
+      note: str(p.note, 500),
       tags: parseTagsInput(p.tags),
       createdAt: str(p.createdAt, 30) || todayStr(),
       deletedAt: p.deletedAt || null
@@ -1053,6 +1166,13 @@ export function sanitizeState(raw) {
     ledgerOpened: !!raw.ledgerOpened,
     itemCategories: arrOf(raw.itemCategories).filter((c) => c && typeof c === 'object' && str(c.name)).map((c) => ({ name: str(c.name, 60), icon: str(c.icon, 20) })),
     collectionCategories: arrOf(raw.collectionCategories).filter((c) => c && typeof c === 'object' && str(c.name)).map((c) => ({ name: str(c.name, 60), icon: str(c.icon, 20) })),
+    // v3.2.11 自定义分类（纯字符串数组，按名称去重）
+    photoAlbums: Array.from(new Set(arrOf(raw.photoAlbums).map((x) => str(x, 30).trim()).filter(Boolean))).slice(0, 100),
+    mediaCategories: Array.from(new Set(arrOf(raw.mediaCategories).map((x) => str(x, 30).trim()).filter(Boolean))).slice(0, 100),
+    musicCategories: Array.from(new Set(arrOf(raw.musicCategories).map((x) => str(x, 30).trim()).filter(Boolean))).slice(0, 100),
+    backpackTags: Array.from(new Set(arrOf(raw.backpackTags).map((x) => str(x, 30).trim()).filter(Boolean))).slice(0, 200),
+    noteTags: Array.from(new Set(arrOf(raw.noteTags).map((x) => str(x, 30).trim()).filter(Boolean))).slice(0, 200),
+    taskTags: Array.from(new Set(arrOf(raw.taskTags).map((x) => str(x, 30).trim()).filter(Boolean))).slice(0, 200),
     calendarNotes: raw.calendarNotes && typeof raw.calendarNotes === 'object' ? raw.calendarNotes : {},
     aiConfig: raw.aiConfig && typeof raw.aiConfig === 'object'
       ? { baseUrl: str(raw.aiConfig.baseUrl, 500), apiKey: str(raw.aiConfig.apiKey, 500), model: str(raw.aiConfig.model, 200) }
@@ -1100,13 +1220,15 @@ export function sanitizeState(raw) {
     wallpaper: str(raw.wallpaper, 3000000),
     wallAlpha: clamp01(raw.wallAlpha, 1),
     wallBlur: clampNum(raw.wallBlur, 0, 30, 0),
+    wallpaperOnCanvas: raw.wallpaperOnCanvas === false ? false : true,
     // v2.0.0 P0-6：卡片不透明度与 Android LocalCardOpacity=0.8f 对齐。
     // 未打过 v2 标记的历史存档（出厂 50%）一律强制拉到 80%，标记后尊重用户手调值。
     cardAlpha: raw.cardAlphaV2 ? clamp01(raw.cardAlpha, 0.8) : 0.8,
     glassAlphaMigrated: true,
     cardAlphaV2: true,
-    // 模块三：主页图片相框偏好（默认开启相框）
-    photoFrame: raw.photoFrame === false ? false : true,
+    // v3.2.11：照片相框默认关闭；未打过 photoFrameV2 标记的历史存档统一迁移为关闭，之后尊重用户手调值
+    photoFrame: raw.photoFrameV2 ? raw.photoFrame === true : false,
+    photoFrameV2: true,
     lastSyncAt: str(raw.lastSyncAt, 40),
     ledger: sanitizeLedger(raw.ledger),
     eggs: sanitizeEggs(raw.eggs),
@@ -1130,6 +1252,8 @@ export function sanitizeState(raw) {
     webMilestones: sanitizeWebMilestones(raw.webMilestones),
     // v2.1.0 模块二：画布数据面板可见性开关
     canvasPanels: sanitizeCanvasPanels(raw.canvasPanels),
+    // v3.2.0 数据面板偏好（图片墙布局、数量限制、来源筛选等）
+    panelPrefs: raw.panelPrefs && typeof raw.panelPrefs === 'object' && !Array.isArray(raw.panelPrefs) ? raw.panelPrefs : {},
     // v2.1.1 画布精简：分区画框体系移除（历史数据在下方迁移为自由卡片 / 堆叠组）
     stackMode: ['waterfall', 'compact', 'bytype'].includes(raw.stackMode) ? raw.stackMode : 'waterfall',
     cardRadius: Math.min(28, Math.max(10, Number(raw.cardRadius) || 18)),

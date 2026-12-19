@@ -1,5 +1,5 @@
 <script setup>
-// 用户协议与免责声明：面向本地离线运行的个人记录应用，明确许可、数据保管与使用边界
+// 用户协议与免责声明：面向本地优先运行的个人记录应用（可选云同步），明确许可、数据保管与使用边界
 import Icon from '../components/Icon.vue'
 import { APP_INFO } from '../lib/model.js'
 </script>
@@ -11,12 +11,12 @@ import { APP_INFO } from '../lib/model.js'
         <span class="avatar" style="background:var(--eo-chip);color:var(--eo-primary-deep)"><Icon name="book" :size="22" /></span>
         <div style="font-weight:800;font-size:17px">用户协议与免责声明</div>
       </div>
-      <div class="muted" style="font-size:12px;margin-top:4px">更新于 2026-11-04 · 适用版本 v{{ APP_INFO.version }}（Web 端）</div>
+      <div class="muted" style="font-size:12px;margin-top:4px">更新于 2026-12-19 · 适用版本 v{{ APP_INFO.version }}（Web 端）</div>
     </div>
 
     <div class="glass card">
       <div style="font-weight:700;margin-bottom:6px">一、协议适用范围</div>
-      <div style="font-size:14px;line-height:1.8">本协议是你与「地球Online」开发者之间关于使用本应用的约定。开始使用即视为已阅读并同意本协议；若不同意，请停止使用并清除本站点数据。本应用为个人向的本地工具，不提供账号、付费订阅或在线服务承诺。</div>
+      <div style="font-size:14px;line-height:1.8">本协议是你与「地球Online」开发者之间关于使用本应用的约定。开始使用即视为已阅读并同意本协议；若不同意，请停止使用并清除本站点数据。本应用为个人向的本地优先工具，不提供付费订阅或强制在线服务承诺；云账号与云同步为可选功能，不登录也可完整使用。</div>
     </div>
 
     <div class="glass card">
@@ -31,9 +31,10 @@ import { APP_INFO } from '../lib/model.js'
     <div class="glass card">
       <div style="font-weight:700;margin-bottom:6px">三、数据与备份责任</div>
       <ul class="plist">
-        <li>全部数据<b>保存在本机浏览器</b>（IndexedDB / localStorage），开发者无法访问、也无法恢复你的数据。</li>
+        <li>全部数据<b>默认保存在本机浏览器</b>（IndexedDB / localStorage），开发者无法访问、也无法恢复你保存在本机的数据。</li>
         <li>清除浏览器站点数据、卸载 PWA、更换浏览器或设备、使用隐私模式等操作，均可能导致数据<b>永久丢失</b>；请自行定期通过「设置 → 导出备份」留存副本。</li>
-        <li>若你启用 WebDAV 同步或导出文件分享，数据的保管与访问控制由你与对应服务方负责，开发者不承担由此产生的泄露、覆盖或丢失责任。</li>
+        <li>若你主动登录云账号或启用 WebDAV 同步，完整数据副本（可能包含 AI / Steam API Key 等配置与插件清单）将存储于对应云端或服务端，其保管、访问控制与可用性由你与对应服务方负责；请妥善保管账号凭据与导出文件，不要分享给不可信对象，开发者不承担由此产生的泄露、覆盖或丢失责任。</li>
+        <li>手动导出备份（明文或加密）默认去除 AI / Steam API Key，可在导出时勾选包含；请自行妥善保管备份文件。</li>
         <li>跨设备 / 跨版本导入时，请先备份再操作；旧版本存档会按当前规则自动迁移，迁移后的格式可能无法回退到旧版本。</li>
       </ul>
     </div>
@@ -49,7 +50,12 @@ import { APP_INFO } from '../lib/model.js'
 
     <div class="glass card">
       <div style="font-weight:700;margin-bottom:6px">五、第三方服务</div>
-      <div style="font-size:14px;line-height:1.8">地图、AI、Steam、WebDAV 等能力由第三方提供，其可用性、准确性与数据处理规则由对应服务方负责。你填入的 Key、账号与密码仅保存在本机，请自行评估第三方服务的可信度；因第三方服务停服、限流、计费或政策变化造成的影响，开发者不承担责任。</div>
+      <div style="font-size:14px;line-height:1.8;margin-bottom:8px">地图、天气、AI、Steam、WebDAV、云账号与云同步（CloudBase）、在线音乐 / 书目 / 影视 / 游戏检索、链接元数据解析等能力由第三方提供，其可用性、准确性与数据处理规则由对应服务方负责。你填入的 Key、账号与密码保存在本机，请自行评估第三方服务的可信度。在线检索到的封面、简介、播放链接等内容的版权归原权利人所有，仅供个人学习与参考。</div>
+      <ul class="plist">
+        <li>注册或登录云账号时，你的邮箱与登录密码由云服务提供方保管与验证，请勿使用与其他重要账号相同的密码；退出登录后应用停止自动同步。</li>
+        <li>WebDAV 推送与云同步会携带完整应用数据（含已填写的 AI / Steam API Key 等配置），属于敏感同步通道，请自行妥善保管账号与服务端；手动导出备份默认不含凭据，可在导出时勾选包含。</li>
+        <li>因第三方服务停服、限流、计费、接口变更或政策调整造成的影响，开发者不承担责任。</li>
+      </ul>
     </div>
 
     <div class="glass card">

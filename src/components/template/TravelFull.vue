@@ -3,14 +3,13 @@
 // - 地图 × 旅行双向联动：目的地直接落到足迹（locations），点击目的地 → 地图页定位
 // - 本页即可直接创建行程 / 目的地 / 旅行笔记，不再跳转到其他页面才能建
 // - v3.2：支持多个独立旅行计划，按「旅行:<计划名>」标签隔离行程 / 目的地 / 笔记 / 预算 / 路线
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch, onUnmounted } from 'vue'
 import { useAppStore } from '../../stores/app.js'
 import { useDialogStore } from '../../stores/dialog.js'
-import { MACARON_PALETTE } from '../../lib/palette.js'
 import { todayStr } from '../../lib/model.js'
 import { cachedQuery } from '../../lib/onlineCache.js'
+import { getBasemap, setBasemap, MAP_BASEMAPS, onBasemapChange } from '../../lib/tileMap.js'
 import Icon from '../Icon.vue'
-import EmptyState from '../EmptyState.vue'
 import TileMapCanvas from '../TileMapCanvas.vue'
 
 const store = useAppStore()
@@ -216,12 +215,6 @@ const todos = computed(() => (live.value.tasks || []).filter((x) => !x.deletedAt
 const notes = computed(() => (live.value.memos || []).filter((x) => !x.deletedAt && inPlan(x)))
 const recs = computed(() => (live.value.ledger || []).filter((x) => !x.deletedAt && inPlan(x)))
 
-const stats = computed(() => [
-  { b: todos.value.length, s: '行程项', c: MACARON_PALETTE.purple.accent },
-  { b: locations.value.length, s: '目的地', c: MACARON_PALETTE.green.accent },
-  { b: recs.value.length, s: '花销记录', c: MACARON_PALETTE.amber.accent }
-])
-const allEmpty = computed(() => !todos.value.length && !locations.value.length && !notes.value.length && !recs.value.length)
 const go = (path) => { location.hash = '#' + path }
 // v3.1.4 地图 ↔ 目的地双向联动 + 预算环形图
 const focusedPoint = ref(null)
@@ -257,6 +250,19 @@ const budgetIncome = computed(() => budgetGroups.value.filter((g) => g.amt > 0).
 
 // 目的地 → 地图页聚焦（双向联动）
 const openOnMap = (id) => { focusDestLoc(id); location.hash = '#/map?focus=' + encodeURIComponent(id) }
+
+// ---- v3.2.11 地图底图切换（高德 / 世界街道图）与缩放（拖动平移由 TileMapCanvas 提供） ----
+const basemap = ref(getBasemap())
+const offBasemap = onBasemapChange((k) => { basemap.value = k })
+onUnmounted(() => { try { offBasemap() } catch (e) { /* ignore */ } })
+function pickBasemap(k) {
+  basemap.value = setBasemap(k)
+  const hit = MAP_BASEMAPS.find((b) => b.key === basemap.value)
+  store.showToast && store.showToast('地图底图：' + (hit ? hit.label : basemap.value))
+}
+const tvZoom = ref(1)
+function clampTvZoom(v) { return Math.max(1, Math.min(2.4, Math.round((Number(v) || 1) * 10) / 10)) }
+const tvZoomPct = computed(() => Math.round(tvZoom.value * 100))
 
 // ---- v3.1.5 路线：手绘折线 + 自动连线 + 导航 ----
 function routeKeyFor(name) {
@@ -326,6 +332,12 @@ function addNote() {
   if (!r || !r.ok) return store.showToast((r && r.error) || '创建失败')
   noteDraft.title = ''
   store.showToast('已创建旅行笔记')
+}
+// 空地图快捷添加：点击推荐城市直接检索并落点
+function quickDest(name) {
+  if (destDraft.busy) return
+  destDraft.name = name
+  addDest()
 }
 // 目的地：名称 → Open-Meteo 地理编码拿坐标 → 写入足迹（与地图页同一数据源）
 async function addDest() {
@@ -397,21 +409,16 @@ async function addDest() {
       </span>
     </div>
 
-    <section class="tv-stats">
-      <div v-for="s in stats" :key="s.s" class="tv-stat"><b>{{ s.b }}</b><span>{{ s.s }}</span><i :style="{ background: s.c }"></i></div>
-    </section>
-
-    <EmptyState v-if="allEmpty" icon="map" title="当前计划还没有内容"
-      subtitle="在下方输入目的地城市即可开始，内容只归入当前旅行计划，不会和其他计划混在一起">
-      <button class="btn" @click="go('/map')">打开地图</button>
-    </EmptyState>
-
     <!-- 地图 × 行程：左右分栏（Obsidian DataDeck 看板+地图联动风格） -->
     <section class="tv-main">
       <div class="tv-map">
         <div class="tv-map__head">
           <h3><Icon name="map-pin" :size="15" /> 目的地地图 <span>{{ mapPoints.length }}</span></h3>
           <div class="tv-map__tools">
+            <span class="tv-basemap" role="group" aria-label="地图底图">
+              <button v-for="b in MAP_BASEMAPS" :key="b.key" class="tv-chip" :class="{ on: basemap === b.key }"
+                :title="b.hint" @click="pickBasemap(b.key)">{{ b.label }}</button>
+            </span>
             <button class="tv-chip" :class="{ on: drawing }" title="在地图上单击画路线" @click="toggleDraw">
               <Icon name="pen" :size="12" /> 手绘路线
             </button>
@@ -421,11 +428,19 @@ async function addDest() {
           </div>
         </div>
         <div class="tv-map__canvas">
-          <TileMapCanvas v-if="mapPoints.length" :points="mapPoints" :route="route" :drawing="drawing"
-            :zoom="1" :interactive="true" @pick="onPickPoint" @draw="onDrawPoint" />
-          <div v-else class="tv-map__empty">
+          <TileMapCanvas :points="mapPoints" :route="route" :drawing="drawing"
+            :zoom="tvZoom" :interactive="true" @pick="onPickPoint" @draw="onDrawPoint" @zoom="tvZoom = clampTvZoom($event)" />
+          <div v-if="!mapPoints.length" class="tv-map__empty">
             <Icon name="globe" :size="26" />
             <span>还没有目的地。在下方输入城市，会自动在地图上落点。</span>
+            <div class="tv-quick">
+              <button v-for="c in ['京都', '大理', '冰岛', '巴黎']" :key="c" :disabled="destDraft.busy" @click="quickDest(c)">{{ c }}</button>
+            </div>
+          </div>
+          <div class="tv-zoom" role="group" aria-label="地图缩放">
+            <button title="放大" aria-label="放大地图" :disabled="tvZoom >= 2.4" @click="tvZoom = clampTvZoom(tvZoom + 0.2)">+</button>
+            <button title="缩小" aria-label="缩小地图" :disabled="tvZoom <= 1" @click="tvZoom = clampTvZoom(tvZoom - 0.2)">−</button>
+            <button class="tv-zoom__pct" title="重置缩放" @click="tvZoom = 1">{{ tvZoomPct }}%</button>
           </div>
           <div v-if="drawing" class="tv-draw-tip">手绘中：单击地图加点，拖拽仍可平移</div>
         </div>
@@ -509,7 +524,7 @@ async function addDest() {
 </template>
 
 <style scoped>
-.tv { min-height: 100%; background: var(--eo-bg); color: var(--eo-ink); font-family: inherit; padding: 24px clamp(20px, 4vw, 56px) 40px; }
+.tv { min-height: 100%; background: var(--eo-bg); color: var(--eo-ink); font-family: inherit; padding: 22px clamp(20px, 4vw, 56px) 32px; }
 .tv-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .tv-title { font-size: 24px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
 .tv-title span { width: 8px; height: 8px; border-radius: 50%; background: var(--eo-primary); box-shadow: 0 0 12px var(--eo-primary); }
@@ -536,15 +551,8 @@ async function addDest() {
 }
 .tv-plan-act:hover { border-color: var(--eo-primary); color: var(--eo-primary); }
 .tv-plan-act.danger:hover { border-color: #C97C72; color: #C97C72; }
-.tv-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 24px 0; }
-.tv-stat { position: relative; background: var(--eo-glass); border: 1px solid var(--eo-glass-border); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; box-shadow: var(--eo-shadow-soft); }
-.tv-stat b { font-size: 30px; font-weight: 600; color: var(--eo-primary); }
-.tv-stat span { font-size: 12px; color: var(--eo-ink-soft); }
-.tv-stat i { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; }
-
-/* v3.1.6 两大分区：左侧方形大地图 + 右侧行程（其余模块整合进右栏） */
-/* 左右两栏统一高度：同一行拉伸，左侧地图填满，右侧内部滚动 */
-.tv-main { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); gap: 20px; margin-bottom: 20px; align-items: stretch; height: clamp(520px, calc(100vh - 260px), 780px); }
+/* v3.2.4 去掉顶部统计与中间空态块：计划栏后直接进入地图 × 行程，主体按视口高度铺满 */
+.tv-main { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); gap: 20px; margin-top: 18px; align-items: stretch; height: clamp(520px, calc(100vh - 178px), 860px); }
 
 .tv-map { background: var(--eo-glass); border: 1px solid var(--eo-glass-border); border-radius: 16px; padding: 14px 16px; box-shadow: var(--eo-shadow-soft); display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; }
 .tv-right { display: flex; flex-direction: column; gap: 14px; height: 100%; max-height: none; overflow-y: auto; padding-right: 4px; min-height: 0; }
@@ -573,8 +581,48 @@ async function addDest() {
   border-radius: 999px; cursor: pointer; margin-left: 4px;
 }
 .tv-nav:hover { background: var(--eo-chip); }
+/* v3.2.11 预算环：之前缺少尺寸约束导致 SVG 撑满整栏，这里固定为 96px 圆环 + 右侧图例 + 底部汇总 */
+.tv-budget { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.tv-ring { width: 96px; height: 96px; flex: none; display: block; color: var(--eo-ink); }
+.tv-ring text { font-family: inherit; }
+.tv-ring-legend { flex: 1; min-width: 130px; display: flex; flex-direction: column; gap: 6px; }
+.tv-ring-item { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--eo-ink-soft); min-width: 0; }
+.tv-ring-item i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.tv-ring-item b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-ring-item small { flex: none; color: var(--eo-ink-faint); font-variant-numeric: tabular-nums; }
+.tv-budget-summary { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding-top: 10px; border-top: 1px dashed var(--eo-glass-border); font-size: 11.5px; color: var(--eo-ink-soft); }
+.tv-budget-summary b { margin-left: auto; font-size: 12.5px; }
+.tv-budget-summary b.pos { color: #3c7a3c; }
+.tv-budget-summary b.neg { color: #b34a43; }
 .tv-map__canvas { flex: 1; width: 100%; min-height: 240px; border-radius: 12px; overflow: hidden; border: 1px solid var(--eo-glass-border); background: var(--eo-chip); position: relative; }
-.tv-map__empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--eo-ink-soft); font-size: 12px; text-align: center; padding: 0 20px; }
+/* 无点位时：半透明提示层叠在地图上，地图仍可拖动 / 缩放 / 看底图 */
+.tv-map__empty {
+  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; color: var(--eo-ink-soft); font-size: 12px; text-align: center; padding: 12px 20px; pointer-events: none;
+  background: color-mix(in srgb, var(--eo-bg) 58%, transparent);
+}
+.tv-map__empty > * { pointer-events: none; }
+.tv-map__empty .tv-quick, .tv-map__empty .tv-quick button { pointer-events: auto; }
+/* v3.2.11 缩放控件 */
+.tv-zoom { position: absolute; right: 10px; bottom: 10px; z-index: 3; display: flex; flex-direction: column; gap: 4px; }
+.tv-zoom button {
+  width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--eo-glass-border);
+  background: var(--eo-surface); color: var(--eo-ink); font-size: 16px; font-weight: 600; line-height: 1;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-family: inherit;
+  box-shadow: var(--eo-shadow-soft); transition: border-color .16s ease, color .16s ease;
+}
+.tv-zoom button:hover:not(:disabled) { border-color: var(--eo-primary); color: var(--eo-primary-deep); }
+.tv-zoom button:disabled { opacity: .45; cursor: default; }
+.tv-zoom .tv-zoom__pct { font-size: 9.5px; font-weight: 700; height: 26px; }
+.tv-basemap { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tv-quick { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 4px; }
+.tv-quick button {
+  border: 1px solid var(--eo-glass-border); background: var(--eo-glass); color: var(--eo-ink-soft);
+  font-size: 11.5px; font-weight: 600; padding: 4px 12px; border-radius: 999px; cursor: pointer; font-family: inherit;
+  transition: border-color .16s ease, color .16s ease, background .16s ease;
+}
+.tv-quick button:hover:not(:disabled) { border-color: var(--eo-primary); color: var(--eo-primary-deep); background: var(--eo-chip); }
+.tv-quick button:disabled { opacity: .5; cursor: default; }
 .tv-dest-add { display: flex; gap: 8px; }
 .tv-dest-add input { flex: 1; min-width: 0; border: 1px solid var(--eo-glass-border); background: var(--eo-glass); color: var(--eo-ink); border-radius: 10px; padding: 9px 12px; font-size: 12.5px; outline: none; }
 .tv-dest-add input:focus { border-color: var(--eo-primary); }
@@ -605,7 +653,6 @@ async function addDest() {
 .tv-add input:focus { border-color: var(--eo-primary); }
 .tv-add .tv-date { flex: 0 0 130px; }
 @media (max-width: 860px) {
-  .tv-stats { grid-template-columns: repeat(2, 1fr); }
   .tv-main { grid-template-columns: 1fr; height: auto; }
   .tv-grid { grid-template-columns: 1fr; }
   .tv-right { height: auto; max-height: none; overflow: visible; }

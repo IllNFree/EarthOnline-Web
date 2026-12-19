@@ -14,6 +14,7 @@ import { todayStr } from '../lib/model.js'
 import Icon from './Icon.vue'
 import TileMapCanvas from './TileMapCanvas.vue'
 import MarkdownView from './MarkdownView.vue'
+import { sortByOrder } from '../lib/sortable.js'
 import GlassBottomSheet from './GlassBottomSheet.vue'
 import TemplateBoardNode from './TemplateBoardNode.vue'
 import { buildCatColorMap, colorOf } from '../lib/calColors.js'
@@ -25,8 +26,11 @@ const props = defineProps({
   filterTag: { type: String, default: '' },
   coverMode: { type: String, default: 'list' }, // 'list' | 'grid'
   // v3.1.1：模板面板自定义标题（书架/影音库等），留空回退 PANEL_META
-  title: { type: String, default: '' }
+  title: { type: String, default: '' },
+  // v3.1.1：卡片详情浮层中直接以图2天气详情展示
+  autoOpenWeather: { type: Boolean, default: false }
 })
+const emit = defineEmits(['weather-closed'])
 const store = useAppStore()
 const preview = usePreview()
 // 空状态 CTA：把焦点交还给卡内输入框 / 跳到对应页面
@@ -147,8 +151,14 @@ const bag = computed(() => {
 })
 
 // ---------- 笔记：小 = 列表 / 中 = 列表 + 摘要 / 大 = 单篇分页阅读 ----------
+// v3.1.1：画布笔记面板默认卡片视图（对齐笔记页），可切换为原紧凑列表
+const noteView = ref(localStorage.getItem('eo:notes-panel-view') === 'list' ? 'list' : 'card')
+function toggleNoteView() {
+  noteView.value = noteView.value === 'card' ? 'list' : 'card'
+  try { localStorage.setItem('eo:notes-panel-view', noteView.value) } catch (e) {}
+}
 const notes = computed(() => {
-  const list = store.live.memos.filter(matchFilter).slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1))
+  const list = sortByOrder(store.live.memos.filter(matchFilter))
   return { total: list.length, list }
 })
 const notePage = ref(0)
@@ -160,7 +170,7 @@ const currentNote = computed(() => notes.value.list[notePage.value] || null)
 const noteRows = computed(() => notes.value.list.slice(0, sizeClass.value === 'sz-xs' ? 2 : (isShort.value ? 3 : (sizeClass.value === 'sz-lg' ? 8 : 4))))
 function notePrev() { notePage.value = Math.max(0, notePage.value - 1) }
 function noteNext() { notePage.value = Math.min(notes.value.total - 1, notePage.value + 1) }
-const showReader = computed(() => sizeClass.value === 'sz-lg' && !isShort.value)
+const showReader = computed(() => sizeClass.value === 'sz-lg' && !isShort.value && noteView.value === 'list')
 function plain(html) {
   return String(html || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim()
 }
@@ -194,11 +204,35 @@ function saveMemoEditor() {
 }
 function editCurrentNote() { if (currentNote.value) openMemoEditor(currentNote.value) }
 
-// ---------- 相册：瀑布流 + 大图查看 ----------
-const albumAll = computed(() => store.live.photos.slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1)))
-// v3.1.1：画布卡只渲染前 30 张预览，避免大量 base64 图片阻塞首屏；大图查看仍可翻全部
-const PHOTO_PREVIEW_LIMIT = 30
-const album = computed(() => ({ total: albumAll.value.length, shots: albumAll.value.slice(0, PHOTO_PREVIEW_LIMIT), hasMore: albumAll.value.length > PHOTO_PREVIEW_LIMIT }))
+// ---------- 相册：图片墙（网格 / 瀑布流 / 拍立得 / 叠放，偏好持久化）+ 大图查看 ----------
+const ALBUM_LAYOUTS = ['grid', 'masonry', 'polaroid', 'stack']
+const albumPrefs = computed(() => {
+  const p = (store.data.panelPrefs && store.data.panelPrefs.albumWall) || {}
+  return {
+    layout: ALBUM_LAYOUTS.includes(p.layout) ? p.layout : 'masonry',
+    limit: [12, 18, 30, 50].includes(Number(p.limit)) ? Number(p.limit) : 30,
+    source: ['all', 'fav', 'album'].includes(p.source) ? p.source : 'all'
+  }
+})
+function setAlbumPref(k, v) {
+  const cur = Object.assign({}, (store.data.panelPrefs && store.data.panelPrefs.albumWall) || {})
+  cur[k] = v
+  store.data.panelPrefs = Object.assign({}, store.data.panelPrefs || {}, { albumWall: cur })
+  store.persist && store.persist()
+}
+const albumAll = computed(() => {
+  let list = store.live.photos.slice().sort((a, b) => ((a.createdAt || '') < (b.createdAt || '') ? 1 : -1))
+  const src = albumPrefs.value.source
+  if (src === 'fav') list = list.filter((p) => p.favorite)
+  else if (src === 'album') list = list.filter((p) => p.album)
+  return list
+})
+const albumTotalAll = computed(() => store.live.photos.length)
+// 画布卡按偏好数量渲染预览，避免大量 base64 图片阻塞首屏；大图查看仍可翻筛选后的全部
+const album = computed(() => {
+  const lim = albumPrefs.value.limit
+  return { total: albumTotalAll.value, shots: albumAll.value.slice(0, lim), hasMore: albumAll.value.length > lim }
+})
 const photoView = reactive({ open: false, index: 0 })
 const photoNow = computed(() => albumAll.value[photoView.index] || null)
 function openPhoto(p) {
@@ -220,8 +254,9 @@ const map = computed(() => {
 // 深色主题（瓦片占位色 / 标注底色跟随）
 const isDark = ref(false)
 let themeMO = null
-// 地图交互：地图区始终可拖动 / 缩放；卡片边框（.pn-map 外侧留边）仍归卡片，用来整卡移动
+// 地图交互：默认整卡拖动（地图层指针穿透）；右上角按钮切换为「地图拖动」后才由地图接管拖动/滚轮缩放
 const mapZoom = ref(1)
+const mapInteract = ref(false)
 function onMapZoom(e) { mapZoom.value = Math.min(2.4, Math.max(1, Number(e.target.value) || 1)) }
 function onMapZoomIn() { mapZoom.value = Math.min(2.4, Math.round((mapZoom.value + 0.1) * 10) / 10) }
 function onMapZoomOut() { mapZoom.value = Math.max(1, Math.round((mapZoom.value - 0.1) * 10) / 10) }
@@ -466,7 +501,7 @@ function wxCat(code) {
   if (c >= 85 && c <= 86) return 'snow'
   return 'thunder'
 }
-const wxIconId = (code) => 'wx-' + wxCat(code)
+const wxIconId = (code) => '#wx-' + wxCat(code)
 const windLevel = computed(() => {
   const v = Number(wx.wind) || 0
   return v < 1 ? 0 : v < 6 ? 1 : v < 12 ? 2 : v < 20 ? 3 : v < 29 ? 4 : v < 39 ? 5 : 6
@@ -530,7 +565,28 @@ const wxStamp = computed(() => {
   const p = (n) => String(n).padStart(2, '0')
   return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
 })
-function openWxSheet() { if (wx.state === 'ok') wxSheet.open = true }
+const wxTab = ref('temp')
+const wxsGlassEl = ref(null)
+function openWxSheet() { if (wx.state === 'ok') { wxTab.value = 'temp'; wxSheet.open = true } }
+function closeWxSheet() {
+  wxSheet.open = false
+  if (props.autoOpenWeather) emit('weather-closed')
+}
+watch(() => wx.state, (s) => {
+  if (props.autoOpenWeather && s === 'ok' && !wxSheet.open) openWxSheet()
+}, { immediate: true })
+// 天气卡任意区域双击都打开图2详情并阻止冒泡到画布「卡片详情」浮层
+function onPanelDblClick(e) {
+  if (props.kind !== 'weather') return
+  e.stopPropagation()
+  openWxSheet()
+}
+async function toggleWxFull() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen()
+    else await (wxsGlassEl.value || document.documentElement).requestFullscreen?.()
+  } catch (e) {}
+}
 
 // ---------- 日历：迷你月历 + 当日议程（2026-11-04 重做） ----------
 const WD = ['一', '二', '三', '四', '五', '六', '日']
@@ -970,12 +1026,13 @@ const statDays = computed(() => {
     const dt = new Date()
     dt.setDate(dt.getDate() - i)
     const key = fmtKey(dt)
-    let n = 0
-    (store.live?.tasks || []).forEach((t) => { if (t.status === 'done' && (t.doneAt || '').slice(0, 10) === key) n++ })
-    (store.live?.memos || []).forEach((m) => { if ((m.createdAt || '').slice(0, 10) === key) n++ })
-    (store.live?.photos || []).forEach((p) => { if ((p.createdAt || '').slice(0, 10) === key) n++ })
-    (store.live?.locations || []).forEach((l) => { if ((l.date || '').slice(0, 10) === key) n++ })
-    recs.forEach((r) => { if (!r.deletedAt && (r.date || '').slice(0, 10) === key) n++ })
+    let n = 0;
+    // 注意：这些以括号开头的语句必须以分号结尾，否则生产构建压缩后会被解析成「0(...)」调用报错
+    (store.live?.tasks || []).forEach((t) => { if (t.status === 'done' && (t.doneAt || '').slice(0, 10) === key) n++ });
+    (store.live?.memos || []).forEach((m) => { if ((m.createdAt || '').slice(0, 10) === key) n++ });
+    (store.live?.photos || []).forEach((p) => { if ((p.createdAt || '').slice(0, 10) === key) n++ });
+    (store.live?.locations || []).forEach((l) => { if ((l.date || '').slice(0, 10) === key) n++ });
+    recs.forEach((r) => { if (!r.deletedAt && (r.date || '').slice(0, 10) === key) n++ });
     out.push({ key, label: i === 0 ? '今天' : '周' + WD2[dt.getDay()], v: n })
   }
   const max = Math.max(1, ...out.map((x) => x.v))
@@ -1056,11 +1113,12 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 </script>
 
 <template>
-  <div class="pn" ref="rootEl" :class="[sizeClass, { short: isShort, 'pn-full': kind === 'weather' }]">
-    <div v-if="kind !== 'weather'" class="pn-head">
+  <div class="pn" ref="rootEl" @dblclick="onPanelDblClick" :class="[sizeClass, { short: isShort, 'pn-full': kind === 'weather' || kind === 'album' || kind === 'map', 'pn-bare-album': kind === 'album', 'pn-map-full': kind === 'map' }]">
+    <div v-if="kind !== 'weather' && kind !== 'album' && kind !== 'map'" class="pn-head">
       <span class="pn-ico"><Icon :name="meta.icon" :size="sizeClass === 'sz-xs' ? 13 : 15" /></span>
       <span class="pn-title">{{ title || meta.label }}</span>
-      <!-- 笔记：新建入口直接开浮层编辑器 -->
+      <!-- 笔记：卡片/列表视图切换 + 新建入口直接开浮层编辑器 -->
+      <button v-if="kind === 'notes'" class="pn-refresh" :title="noteView === 'card' ? '切换为紧凑列表' : '切换为卡片'" @pointerdown.stop @click.stop="toggleNoteView()"><Icon :name="noteView === 'card' ? 'checklist' : 'grid'" :size="15" /></button>
       <button v-if="kind === 'notes'" class="pn-refresh" title="新建笔记" @pointerdown.stop @click.stop="openMemoEditor(null)"><Icon name="plus" :size="16" /></button>
       <button class="pn-refresh" title="刷新数据" @pointerdown.stop @click.stop="refreshData()"><Icon name="reset" :size="16" /></button>
     </div>
@@ -1126,7 +1184,24 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
       </template>
       <template v-else>
         <div class="pn-big">{{ notes.total }}<span class="pn-unit">篇笔记</span></div>
-        <div class="pn-note-list">
+        <!-- 默认：笔记页风格卡片网格 -->
+        <div v-if="noteView === 'card'" class="pn-note-cards">
+          <button v-for="m in noteRows" :key="m.id" class="pn-note-card" :title="m.title"
+            @pointerdown.stop @click.stop="openMemoEditor(m)">
+            <span class="pn-note-card__head">
+              <span class="pn-note-card__title">{{ m.title || '无标题' }}</span>
+              <span class="pn-note-card__del" title="删除笔记" @pointerdown.stop @click.stop="delMemo(m)"><Icon name="x" :size="11" /></span>
+            </span>
+            <span v-if="(m.tags || []).length" class="pn-note-card__tags">
+              <span v-for="t in (m.tags || []).slice(0, 3)" :key="t" class="pn-note-card__tag">{{ t }}</span>
+            </span>
+            <span v-if="plain(m.markdown)" class="pn-note-card__body">{{ plain(m.markdown) }}</span>
+            <span v-else class="pn-note-card__empty">空笔记</span>
+          </button>
+          <div v-if="!notes.total" class="pn-foot">还没有笔记，点右上角 + 开写</div>
+        </div>
+        <!-- 切换：原紧凑列表样式 -->
+        <div v-else class="pn-note-list">
           <button v-for="m in noteRows" :key="m.id" class="pn-note-row" :title="m.title"
             @pointerdown.stop @click.stop="openMemoEditor(m)">
             <span class="pn-note-ava" aria-hidden="true">{{ (m.title || '无').slice(0, 1) }}</span>
@@ -1146,44 +1221,53 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
       </template>
     </div>
 
-    <!-- 相册：瀑布流 + 大图（全部照片，面板内可滚动；wheel 阻止冒泡到画布缩放） -->
-    <div v-else-if="kind === 'album'" class="pn-body" data-scroll @wheel.stop>
-      <div v-if="album.total" class="pn-big">{{ album.total }}<span class="pn-unit">张回忆</span></div>
-      <div v-if="album.total" class="pn-photo-flow">
+    <!-- 相册图片墙（无卡片壳）：网格 / 瀑布流 / 拍立得 / 叠放，偏好持久化；悬浮时显示小控制条 -->
+    <div v-else-if="kind === 'album'" class="pn-body pn-album-bare" data-scroll @wheel.stop>
+      <div v-if="albumAll.length" class="pn-album-ctl">
+        <button v-for="l in ALBUM_LAYOUTS" :key="l" class="pn-wall-btn" :class="{ on: albumPrefs.layout === l }" :title="l"
+          @pointerdown.stop @click.stop="setAlbumPref('layout', l)">{{ ({ grid: '网', masonry: '瀑', polaroid: '拍', stack: '叠' })[l] }}</button>
+        <button class="pn-wall-btn" title="来源筛选" @pointerdown.stop @click.stop="setAlbumPref('source', albumPrefs.source === 'all' ? 'fav' : (albumPrefs.source === 'fav' ? 'album' : 'all'))">{{ ({ all: '全部', fav: '收藏', album: '相册' })[albumPrefs.source] }}</button>
+        <button class="pn-wall-btn" title="显示数量" @pointerdown.stop @click.stop="setAlbumPref('limit', albumPrefs.limit === 12 ? 18 : (albumPrefs.limit === 18 ? 30 : (albumPrefs.limit === 30 ? 50 : 12)))">{{ albumPrefs.limit }}</button>
+        <button class="pn-wall-btn" title="打开照片墙" @pointerdown.stop @click.stop="goPage('/album')"><Icon name="external" :size="10" /></button>
+      </div>
+      <div v-if="albumAll.length" class="pn-photo-flow" :class="'is-' + albumPrefs.layout">
         <button v-for="p in album.shots" :key="p.id" class="pn-photo" :title="p.name" @pointerdown.stop @click.stop="openPhoto(p)">
-          <img :src="p.dataUrl" :alt="p.name" loading="lazy" decoding="async" />
+          <img :src="p.thumb || p.dataUrl" :alt="p.name" loading="lazy" decoding="async" />
           <span class="pn-photo-cap">{{ p.name }}</span>
           <span class="pn-photo-del" title="删除" @pointerdown.stop @click.stop="delPhoto(p)"><Icon name="x" :size="11" /></span>
         </button>
       </div>
-      <button v-if="album.total" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/album')">打开相册 →</button>
-      <div v-if="album.hasMore" class="hint-sub" style="margin-top:6px">仅显示最近 {{ album.shots.length }} 张 · <button class="link" @pointerdown.stop @click.stop="openPhoto(album.shots[0])">查看全部 {{ album.total }} 张</button></div>
-      <div v-else class="pn-empty-art">
+      <div v-else-if="album.total" class="pn-album-tip" @pointerdown.stop @click.stop="setAlbumPref('source', 'all')">当前来源筛选下没有照片 · 点此恢复全部</div>
+      <div v-else class="pn-empty-art pn-album-empty">
         <svg viewBox="0 0 72 56" aria-hidden="true">
           <rect x="8" y="12" width="56" height="38" rx="8" class="ea-line" />
           <path d="M8 40l14-13 10 8 9-9 17 15" class="ea-line ea-path" />
           <circle cx="24" cy="24" r="4" class="ea-dot" />
           <path d="M18 6h20M14 6l-4 6M54 6h-8" class="ea-line ea-spark" />
         </svg>
-        <div>相册还空着，去「相册」存几张</div>
+        <div>相册还空着，去「照片墙」存几张</div>
       </div>
+      <div v-if="album.hasMore" class="pn-album-more">仅显示前 {{ album.shots.length }} 张 · <button class="link" @pointerdown.stop @click.stop="openPhoto(album.shots[0])">查看全部 {{ albumAll.length }} 张</button></div>
     </div>
 
-    <!-- 足迹地图：地图区拖动/缩放地图；卡片边框（地图四周留边）拖动整卡 -->
-    <div v-else-if="kind === 'map'" class="pn-body pn-body-map" data-scroll>
-      <div class="pn-big">{{ map.total }}<span class="pn-unit">个足迹</span></div>
-      <div class="pn-map">
-        <!-- 瓦片地图：视口裁剪 + LRU 缓存 + 进入视口才初始化（拖拽平移，滑块缩放） -->
-        <TileMapCanvas :points="map.ptsFull" :zoom="mapZoom" :dark="isDark" :interactive="true" @zoom="mapZoom = $event" />
+    <!-- 足迹地图（满铺）：地图直接铺满卡片，信息与控件悬浮在地图上，不占版面 -->
+    <div v-else-if="kind === 'map'" class="pn-body pn-body-map pn-body-map-full" data-scroll>
+      <div class="pn-map pn-map-full">
+        <TileMapCanvas :points="map.ptsFull" :zoom="mapZoom" :dark="isDark" :interactive="mapInteract" @zoom="mapZoom = $event" />
+        <button class="pn-map-info" title="打开足迹地图" @pointerdown.stop @click.stop="goPage('/map')">
+          <b>{{ map.total }}</b><span>个足迹</span><em v-if="map.recent">最近 · {{ map.recent }}</em>
+        </button>
+        <button class="pn-map-lock" :class="{ on: mapInteract }"
+          :title="mapInteract ? '地图拖动已开启：可在卡片内拖动/滚轮缩放地图，点击恢复整卡拖动' : '整卡拖动中：拖动卡片任意处移动整张卡；点击开启地图拖动/滚轮缩放'"
+          @pointerdown.stop @click.stop="mapInteract = !mapInteract">
+          <Icon :name="mapInteract ? 'hand' : 'lock'" :size="11" />
+          <span>{{ mapInteract ? '地图拖动' : '整卡拖动' }}</span>
+        </button>
         <div class="pn-map-zoom">
           <button class="pn-map-zbtn" title="放大" @pointerdown.stop @click.stop="onMapZoomIn">+</button>
-          <input type="range" min="1" max="2.4" step="0.1" :value="mapZoom" @pointerdown.stop @input="onMapZoom" />
           <button class="pn-map-zbtn" title="缩小" @pointerdown.stop @click.stop="onMapZoomOut">−</button>
         </div>
       </div>
-      <div v-if="map.recent" class="pn-foot">最近：{{ map.recent }}</div>
-      <div v-else class="pn-foot">还没去过任何地方</div>
-      <button v-if="map.total" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/map')">查看足迹地图 →</button>
     </div>
 
     <!-- 天气：深色磨砂卡（参考图 5）+ 点击展开详情浮层（参考图 6） -->
@@ -1230,7 +1314,8 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
           <div class="wx-card-main">
             <span class="wx-big">{{ wx.temp === null ? '--' : wx.temp }}<i>°</i></span>
             <span class="wx-card-side">
-              <span class="wx-cond"><svg class="wx-ico" aria-hidden="true"><use :href="wxIconId(wx.code)" /></svg>{{ wxDesc(wx.code) }}</span>
+              <svg class="wx-ico" viewBox="0 0 24 24" aria-hidden="true"><use :href="wxIconId(wx.code)" /></svg>
+              <span class="wx-cond">{{ wxDesc(wx.code) }}</span>
               <span class="wx-hl">最低 {{ wx.days[0] ? wx.days[0].lo : '--' }}° 最高 {{ wx.days[0] ? wx.days[0].hi : '--' }}°</span>
             </span>
           </div>
@@ -1259,17 +1344,18 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
         </div>
       </template>
       <template v-else-if="wx.state === 'loading'">
-        <div class="wx-loading wx-state">
-          <svg viewBox="0 0 64 40" aria-hidden="true" class="wx-loading-art">
-            <path class="wx-cloud" d="M16 34h30a9 9 0 0 0 1-18A13 13 0 0 0 18 18 8.5 8.5 0 0 0 16 34z" />
-          </svg>
-          <div>正在获取天气…</div>
+        <div class="wx-skeleton wx-state">
+          <span class="wx-sk wx-sk-top"></span>
+          <span class="wx-sk wx-sk-big"></span>
+          <div class="wx-sk-row"><i></i><i></i><i></i><i></i></div>
+          <span class="wx-skel-txt">正在获取天气…</span>
         </div>
       </template>
       <template v-else>
-        <div class="wx-loading wx-state">
+        <div class="wx-loading wx-state wx-fail">
           <Icon name="cloud" :size="24" />
-          <div>{{ wx.err || '天气不可用，点右上角刷新' }}</div>
+          <div>{{ wx.err || '天气暂不可用' }}</div>
+          <button class="wx-retry" @pointerdown.stop @click.stop="loadWeather(true)">重试</button>
         </div>
       </template>
     </div>
@@ -1467,51 +1553,47 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
       </div>
     </div>
 
-    <!-- 图表卡：环形图 + 引线标签 + 图例 + tab（参考图 639d027b 左） -->
+    <!-- 数据可视化：眉标 + 完成率主视觉 + 分类横条 + 近 7 天活跃 -->
     <div v-else-if="kind === 'stats'" class="pn-body pn-stats" data-scroll>
-      <div class="st-top">
-        <span class="st-name"><Icon name="chart" :size="12" /><span>图表卡片</span></span>
-        <span class="st-tabs">
-          <button v-for="t in STAT_TABS" :key="t.k" :class="{ on: statTab === t.k }" @pointerdown.stop @click.stop="statTab = t.k">{{ t.label }}</button>
-        </span>
-      </div>
-      <template v-if="!statEmpty && !isShort">
-        <div class="st-donut">
-          <svg viewBox="0 0 220 130" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-            <circle cx="110" cy="65" r="36" class="st-d-bg" />
-            <circle v-for="s in statDonut.segs" :key="s.key" cx="110" cy="65" r="36"
-              :stroke="s.color" :stroke-dasharray="s.dasharray" :stroke-dashoffset="s.dashoffset"
-              transform="rotate(-90 110 65)" class="st-d-seg" />
-            <g v-for="l in statDonut.leaders" :key="'l' + l.key">
-              <polyline :points="l.x1 + ',' + l.y1 + ' ' + l.x2 + ',' + l.y2 + ' ' + l.x3 + ',' + l.y3" :stroke="l.color" class="st-lead" />
-              <text :x="l.tx" :y="l.y3 + 3" :text-anchor="l.right ? 'start' : 'end'" :fill="l.color" class="st-lbl">{{ l.label }}</text>
-            </g>
-            <text x="110" y="68" text-anchor="middle" class="st-center">{{ statTotal }}</text>
+      <div class="st-hero" :class="{ 'is-empty': statEmpty }">
+        <div class="st-ring">
+          <svg viewBox="0 0 40 40" aria-hidden="true">
+            <circle class="st-ring-bg" cx="20" cy="20" r="18" />
+            <circle class="st-ring-fg" cx="20" cy="20" r="18" :style="{ strokeDashoffset: 113.1 - 113.1 * statRing.pct / 100 }" />
           </svg>
+          <span class="st-ring-n">{{ statRing.pct }}<i>%</i></span>
         </div>
-        <div class="st-legend">
-          <span v-for="c in statCats" :key="c.key" class="st-lg-i"><i :style="{ background: c.color }" />{{ c.label }} {{ c.pct }}%</span>
-        </div>
-      </template>
-      <template v-else-if="!statEmpty">
-        <div class="st-mini">
-          <span class="st-mini-n">{{ statRing.pct }}<i>%</i></span>
-          <div class="st-legend">
-            <span v-for="c in statCats.slice(0, 4)" :key="c.key" class="st-lg-i"><i :style="{ background: c.color }" />{{ c.label }}</span>
+        <div class="st-hero-m">
+          <div class="st-hero-l">任务完成率</div>
+          <div class="st-hero-s">{{ statRing.done }}<span> / {{ statRing.total }} 项已完成</span></div>
+          <div v-if="!statEmpty" class="st-chips">
+            <span v-for="c in statCats.filter((x) => x.n > 0).slice(0, 3)" :key="c.key" class="st-chip"><i :style="{ background: c.color }" />{{ c.label }} {{ c.n }}</span>
           </div>
         </div>
-      </template>
-      <div v-else class="pn-empty-art">
-        <svg viewBox="0 0 80 56" aria-hidden="true">
-          <path d="M10 48h60" class="ea-line" />
-          <path d="M18 48v-12M32 48v-20M46 48v-8M60 48v-26" class="ea-line ea-bar" />
-          <circle cx="18" cy="30" r="2.4" class="ea-dot" /><circle cx="46" cy="34" r="2.4" class="ea-dot" />
-          <path d="M18 30l14-10 14 14 14-18" class="ea-line ea-path" />
-          <path d="M60 16l3 0 0 3" class="ea-line ea-spark" />
-        </svg>
-        <div>还没有数据 · 记一笔或写篇笔记就会长出来</div>
       </div>
-      <button v-if="!statEmpty" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/stats')">查看数据中心 →</button>
+      <div v-if="!statEmpty" class="st-cats">
+        <div v-for="c in statCats" :key="c.key" class="st-cat">
+          <span class="st-cat-l"><i :style="{ background: c.color }" />{{ c.label }}</span>
+          <span class="st-cat-track"><i :style="{ width: c.pct + '%', background: c.color }" /></span>
+          <span class="st-cat-n">{{ c.n }}</span>
+        </div>
+      </div>
+      <div v-else class="st-cat-empty">
+        <div class="st-cat-ghosts">
+          <span v-for="t in statTiles.slice(0, 3)" :key="t.key"><i>{{ t.label }}</i><b>0</b></span>
+        </div>
+        <div class="st-empty-tip">记一笔或写篇笔记后，这里会自动生成统计</div>
+      </div>
+      <div v-if="!isShort && !statEmpty" class="st-week">
+        <div class="st-week-head"><span>近 7 天活跃</span><b>{{ statDays.total }} 次</b></div>
+        <div class="st-bars7">
+          <div v-for="(d, i) in statDays.days" :key="i" class="st-bar7" :class="{ today: i === statDays.days.length - 1 }" :title="d.label + ' · ' + d.v">
+            <i :style="{ height: Math.max(8, Math.round(d.v / statDays.max * 100)) + '%' }"></i>
+            <span>{{ d.label }}</span>
+          </div>
+        </div>
+      </div>
+      <button v-if="!statEmpty" class="pn-more-link" @pointerdown.stop @click.stop="goPage('/stats')">打开数据中心 →</button>
     </div>
 
     <!-- 待办清单：完成率环 + 分组色条 -->
@@ -1776,91 +1858,102 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 
       <!-- 天气详情（双击天气卡打开）：毛玻璃悬浮面板 -->
       <Teleport to="body">
-        <div v-if="wxSheet.open" class="wxs-overlay" @click.self="wxSheet.open = false">
-          <div class="wxs-glass">
-            <!-- 顶栏：城市·天气·时间 | 搜索框 | 全屏+关闭 -->
-            <div class="wxs-topbar">
-              <span class="wxs-loc">{{ wx.city }} · {{ wxDesc(wx.code) }} · 发布于 {{ wxStamp }}</span>
-              <div class="wxs-search-inline">
-                <input v-model="citySearch.q" placeholder="输入城市、乡镇" @keydown.enter.prevent="searchCity" />
-                <button class="wxs-sbtn" @click="searchCity"><Icon name="search" :size="13" /></button>
-                <button class="wxs-sbtn" @click="citySearch.open = !citySearch.open; citySearch.err = ''"><Icon name="list" :size="13" /></button>
-              </div>
-              <div class="wxs-controls">
-                <button class="wxs-ctrl" title="全屏"><Icon name="frame" :size="13" /></button>
-                <button class="wxs-ctrl" @click="wxSheet.open = false" title="关闭"><Icon name="close" :size="14" /></button>
-              </div>
+        <div v-if="wxSheet.open" class="wxs-overlay" @click.self="closeWxSheet">
+          <div class="wxs-glass" ref="wxsGlassEl" :class="{ 'is-rainy': wx.code >= 51 }">
+            <!-- 图2：雨雾天空背景 + 雨丝动效 -->
+            <div class="wxs-sky" aria-hidden="true">
+              <span class="wxs-clouds"></span>
+              <span class="wxs-rain"></span>
+              <span class="wxs-rain wxs-rain--far"></span>
             </div>
-
-            <!-- 城市搜索结果 -->
-            <div v-if="citySearch.open" class="wxs-city-results">
-              <button v-for="c in citySearch.results" :key="c.name + c.lat" class="wxs-city-row" @click="pickCity(c)">
-                <b>{{ c.name }}</b><span>{{ [c.admin, c.country].filter(Boolean).join(' · ') }}</span>
-              </button>
-              <button v-if="manualCity" class="wxs-city-row is-auto" @click="useAutoCity"><b>改回自动定位</b></button>
-            </div>
-
-            <!-- 大温度 -->
-            <div class="wxs-hero">
-              <span class="wxs-big-temp">{{ wx.temp === null ? '--' : wx.temp }}<i>°</i></span>
-              <div class="wxs-meta">
-                <span class="wxs-aqi"><Icon name="leaf" :size="16" /> {{ wxAqiLevel }}/{{ wx.aqi ?? '--' }}</span>
-                <span class="wxs-desc"><svg class="wxs-ico" aria-hidden="true"><use :href="wxIconId(wx.code)" /></svg> {{ wxDesc(wx.code) }} {{ windDirName }} {{ windLevel }} 级</span>
-              </div>
-            </div>
-
-            <!-- 健康提示 -->
-            <div v-if="wxTip" class="wxs-tip">{{ wxTip }}</div>
-
-            <!-- 指标行 -->
-            <div class="wxs-metrics">
-              <span>温度 {{ wx.days[0] ? wx.days[0].lo : '--' }}~{{ wx.days[0] ? wx.days[0].hi : '--' }}°</span>
-              <span>湿度 {{ wx.humidity === null ? '--' : wx.humidity }}%</span>
-              <span>气压 {{ wx.pressure === null ? '--' : wx.pressure }}hPa</span>
-              <span>降水 {{ wx.precip === null ? '--' : wx.precip }}mm</span>
-              <span>日出 {{ wx.sunrise || '--' }}</span>
-              <span>日落 {{ wx.sunset || '--' }}</span>
-            </div>
-
-            <!-- 逐小时天气 -->
-            <div class="wxs-card">
-              <div class="wxs-card-head">
-                <span class="wxs-card-title"><Icon name="clock" :size="12" /> 天气状况</span>
-                <div class="wxs-tabs">
-                  <button class="wxs-tab on">天气</button>
-                  <button class="wxs-tab">降水</button>
-                  <button class="wxs-tab">风力</button>
-                </div>
-              </div>
-              <div class="wxs-hours-wrap">
-                <div class="wxs-hours">
-                  <div v-for="(h, i) in wx.hourly" :key="i" class="wxs-h">
-                    <span class="wxs-h-h">{{ h.h }}</span>
-                    <svg class="wxs-h-ico" aria-hidden="true"><use :href="wxIconId(h.code)" /></svg>
-                    <span class="wxs-h-t">{{ h.temp }}°</span>
+            <div class="wxs-content">
+              <!-- 顶栏：城市·天气·发布时间 | 城市搜索 + 全屏/关闭 -->
+              <div class="wxs-topbar">
+                <div class="wxs-loc"><b>{{ wx.city }}</b><span>{{ wxDesc(wx.code) }} · 发布于 {{ wxStamp }}</span></div>
+                <div class="wxs-topright">
+                  <div class="wxs-search-inline">
+                    <input v-model="citySearch.q" placeholder="输入城市、乡镇" @keydown.enter.prevent="searchCity" />
+                    <button class="wxs-sbtn" title="搜索城市" @click="searchCity"><Icon name="search" :size="13" /></button>
+                    <button class="wxs-sbtn" title="城市列表" @click="citySearch.open = !citySearch.open; citySearch.err = ''"><Icon name="list" :size="13" /></button>
+                  </div>
+                  <div class="wxs-controls">
+                    <button class="wxs-ctrl" title="全屏" @click="toggleWxFull"><Icon name="fullscreen" :size="14" /></button>
+                    <button class="wxs-ctrl" :title="wxSheet.open ? '关闭' : '刷新'" @click="closeWxSheet"><Icon name="close" :size="15" /></button>
+                    <button class="wxs-ctrl" title="刷新天气" @click="loadWeather(true)"><Icon name="reset" :size="13" /></button>
                   </div>
                 </div>
-                <svg class="wxs-line" viewBox="0 0 100 40" preserveAspectRatio="none"><polyline :points="wxHourLine" /></svg>
               </div>
-            </div>
 
-            <!-- 7日预报 -->
-            <div class="wxs-card">
-              <div class="wxs-card-head">
-                <span class="wxs-card-title"><Icon name="calendar" :size="12" /> 7日天气预报</span>
+              <!-- 城市搜索结果 -->
+              <div v-if="citySearch.open" class="wxs-city-results">
+                <button v-for="c in citySearch.results" :key="c.name + c.lat" class="wxs-city-row" @click="pickCity(c)">
+                  <b>{{ c.name }}</b><span>{{ [c.admin, c.country].filter(Boolean).join(' · ') }}</span>
+                </button>
+                <button v-if="manualCity" class="wxs-city-row is-auto" @click="useAutoCity"><b>改回自动定位</b></button>
               </div>
-              <div class="wxs-days">
-                <div v-for="(d, i) in wx.days" :key="d.k" class="wxs-day" :class="{ on: i === 0 }">
-                  <span class="wxs-day-k">{{ d.k }}</span>
-                  <span class="wxs-day-date">{{ d.date }}</span>
-                  <svg class="wxs-day-ico" aria-hidden="true"><use :href="wxIconId(d.code)" /></svg>
-                  <span class="wxs-day-d">{{ wxDesc(d.code) }}</span>
-                  <span class="wxs-day-t">{{ d.hi }}°</span>
+
+              <!-- 大温度 + 空气质量 + 天气/风 -->
+              <div class="wxs-hero">
+                <span class="wxs-big-temp">{{ wx.temp === null ? '--' : wx.temp }}<i>°</i></span>
+                <div class="wxs-meta">
+                  <span class="wxs-aqi"><Icon name="leaf" :size="16" /> {{ wxAqiLevel }}<em v-if="wx.aqi !== null">{{ wx.aqi }}</em></span>
+                  <span class="wxs-desc"><svg class="wxs-ico" viewBox="0 0 24 24" aria-hidden="true"><use :href="wxIconId(wx.code)" /></svg> {{ wxDesc(wx.code) }} {{ windDirName }} {{ windLevel }}级</span>
                 </div>
               </div>
-            </div>
 
-            <div class="wxs-foot">{{ wxFetched }}</div>
+              <!-- 健康提示 -->
+              <div v-if="wxTip" class="wxs-tip">{{ wxTip }}</div>
+
+              <!-- 指标行（图2：小胶囊/浅玻璃块） -->
+              <div class="wxs-metrics">
+                <span>温度 {{ wx.days[0] ? wx.days[0].lo : '--' }}°~{{ wx.days[0] ? wx.days[0].hi : '--' }}°</span>
+                <span>湿度 {{ wx.humidity === null ? '--' : wx.humidity }}%</span>
+                <span>气压 {{ wx.pressure === null ? '--' : wx.pressure }}hPa</span>
+                <span>降水 {{ wx.precip === null ? '--' : wx.precip }}mm</span>
+                <span>日出 {{ wx.sunrise || '--' }}</span>
+                <span>日落 {{ wx.sunset || '--' }}</span>
+              </div>
+
+              <!-- 逐小时天气：云/雨/风切换 -->
+              <div class="wxs-card">
+                <div class="wxs-card-head">
+                  <span class="wxs-card-title"><Icon name="clock" :size="13" /> 天气状况</span>
+                  <div class="wxs-tabs">
+                    <button class="wxs-tab" :class="{ on: wxTab === 'temp' }" title="天气" @click="wxTab = 'temp'"><Icon name="cloud" :size="15" /></button>
+                    <button class="wxs-tab" :class="{ on: wxTab === 'rain' }" title="降水" @click="wxTab = 'rain'"><Icon name="rain" :size="15" /></button>
+                    <button class="wxs-tab" :class="{ on: wxTab === 'wind' }" title="风力" @click="wxTab = 'wind'"><Icon name="wind" :size="15" /></button>
+                  </div>
+                </div>
+                <div class="wxs-hours-wrap">
+                  <div class="wxs-hours">
+                    <div v-for="(h, i) in wx.hourly" :key="i" class="wxs-h">
+                      <span class="wxs-h-h">{{ h.h }}</span>
+                      <svg class="wxs-h-ico" viewBox="0 0 24 24" aria-hidden="true"><use :href="wxIconId(h.code)" /></svg>
+                      <span class="wxs-h-t">{{ h.temp }}°</span>
+                    </div>
+                  </div>
+                  <svg class="wxs-line" viewBox="0 0 100 40" preserveAspectRatio="none"><polyline :points="wxHourLine" /></svg>
+                </div>
+              </div>
+
+              <!-- 7日预报 -->
+              <div class="wxs-card">
+                <div class="wxs-card-head">
+                  <span class="wxs-card-title"><Icon name="calendar" :size="13" /> 7日天气预报</span>
+                </div>
+                <div class="wxs-days">
+                  <div v-for="(d, i) in wx.days" :key="d.k" class="wxs-day" :class="{ on: i === 0 }">
+                    <span class="wxs-day-k">{{ d.k }}</span>
+                    <span class="wxs-day-date">{{ d.date }}</span>
+                    <svg class="wxs-day-ico" viewBox="0 0 24 24" aria-hidden="true"><use :href="wxIconId(d.code)" /></svg>
+                    <span class="wxs-day-d">{{ wxDesc(d.code) }}</span>
+                    <span class="wxs-day-t">{{ d.hi }}°<small> / {{ d.lo }}°</small></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="wxs-foot">{{ wxFetched }}</div>
+            </div>
           </div>
         </div>
       </Teleport>
@@ -1883,7 +1976,7 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
   --surface-2: rgba(255, 255, 255, .42);
   --hair: rgba(255, 255, 255, .5);
   --pn-ink: #2C2C2C;
-  --pn-ink-2: #86868B;
+  --pn-ink-2: #5C5C60;
   --pn-fill: rgba(44, 44, 44, .06);
   --pn-line-strong: rgba(44, 44, 44, .45);
   color: var(--pn-ink);
@@ -1965,6 +2058,29 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 
 /* ---- 笔记 ---- */
 .pn-notes { display: flex; flex-direction: column; }
+/* v3.1.1：默认笔记卡片网格（对齐笔记页卡片风格） */
+.pn-note-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(5px, 2cqw, 9px); margin-top: 5px; align-content: start; }
+.pn.sz-xs .pn-note-cards { grid-template-columns: 1fr; }
+.pn-note-card {
+  text-align: left; display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow: hidden;
+  min-height: clamp(72px, 24cqh, 132px); max-height: clamp(100px, 36cqh, 196px);
+  padding: clamp(7px, 2.4cqw, 11px); border-radius: clamp(9px, 3cqw, 14px);
+  border: 1px solid var(--hair); background: var(--surface); color: var(--pn-ink, #2C2C2C);
+  font-family: inherit; cursor: pointer; box-shadow: 0 6px 18px -14px rgba(44, 44, 44, .35);
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+.pn-note-card:hover { transform: translateY(-2px); box-shadow: 0 12px 24px -16px rgba(44, 44, 44, .42); }
+.pn-note-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; flex: none; }
+.pn-note-card__title {
+  font-size: clamp(11px, min(3.1cqw, 4cqh), 14px); font-weight: 800; line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-width: 0;
+}
+.pn-note-card__del { flex: none; width: 16px; height: 16px; border-radius: 5px; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .14s ease; color: var(--pn-ink-2, rgba(44, 44, 44, .7)); }
+.pn-note-card:hover .pn-note-card__del { opacity: .72; }
+.pn-note-card__tags { display: flex; flex-wrap: wrap; gap: 3px; flex: none; }
+.pn-note-card__tag { font-size: clamp(8px, 2.2cqw, 10.5px); padding: 2px 5px; border-radius: 999px; background: var(--pn-fill); color: var(--pn-ink-2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pn-note-card__body { font-size: clamp(9px, min(2.5cqw, 3.2cqh), 11.5px); line-height: 1.5; opacity: .68; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; }
+.pn-note-card__empty { font-size: clamp(9px, 2.4cqw, 11px); opacity: .45; }
 .pn-note-list { display: flex; flex-direction: column; margin-top: 5px; min-height: 0; }
 .pn-note-row {
   display: flex; align-items: flex-start; gap: 6px; width: 100%; text-align: left;
@@ -2043,6 +2159,49 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
   opacity: 0; transition: opacity .14s ease;
 }
 .pn-photo:hover .pn-photo-del { opacity: 1; }
+/* v3.2.0 图片墙布局：网格 / 拍立得 / 叠放（默认瀑布流保持原样式） */
+.pn-wall-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.pn-wall-tools { display: flex; gap: 3px; align-items: center; }
+.pn-wall-btn { border: 1px solid var(--eo-glass-border, rgba(44,44,44,.12)); background: transparent; color: var(--pn-ink, #4a4742); font-size: 9.5px; font-weight: 700; line-height: 1; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.pn-wall-btn.on { background: var(--accent, #E2A94F); border-color: var(--accent, #E2A94F); color: #fff; }
+.pn-photo-flow.is-grid { column-count: auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.pn-photo-flow.is-grid .pn-photo { margin: 0; aspect-ratio: 1 / 1; }
+.pn-photo-flow.is-grid .pn-photo img { height: 100%; object-fit: cover; }
+.pn-photo-flow.is-polaroid { column-count: 2; padding: 4px 2px; }
+.pn-photo-flow.is-polaroid .pn-photo { background: #fff; padding: 4px 4px 8px; border-radius: 4px; box-shadow: 0 5px 12px -8px rgba(30,30,28,.45); margin-bottom: 8px; }
+.pn-photo-flow.is-polaroid .pn-photo:nth-child(2n) { transform: rotate(1.4deg); }
+.pn-photo-flow.is-polaroid .pn-photo:nth-child(2n+1) { transform: rotate(-1.2deg); }
+.pn-photo-flow.is-polaroid .pn-photo img { border-radius: 2px; }
+.pn-photo-flow.is-stack { column-count: auto; display: flex; flex-wrap: wrap; padding: 6px 4px 4px; }
+.pn-photo-flow.is-stack .pn-photo { width: 44%; margin: 0 -14% 4px 0; background: #fff; padding: 3px 3px 6px; border-radius: 4px; transform: rotate(-1.6deg); transition: transform .2s ease, z-index 0s; }
+.pn-photo-flow.is-stack .pn-photo:nth-child(2n) { transform: rotate(1.8deg) translateY(3px); }
+.pn-photo-flow.is-stack .pn-photo:hover { transform: rotate(0deg) translateY(-4px) scale(1.04); z-index: 4; }
+.pn-photo-flow.is-stack .pn-photo img { border-radius: 2px; }
+
+/* ---- 相册无壳模式：图片直接铺在画布上，悬浮才出现控制条/标题 ---- */
+.pn-bare-album { padding: 0; margin: 0; overflow: visible; }
+.pn-bare-album .pn-album-bare { margin: 0; padding: 0; overflow: visible; height: 100%; }
+.pn-bare-album .pn-photo-flow { margin-top: 0; }
+.pn-album-ctl {
+  position: absolute; top: 6px; right: 6px; z-index: 6; display: flex; gap: 3px; align-items: center;
+  padding: 3px 5px; border-radius: 999px; background: var(--eo-glass-strong, rgba(255,255,255,.82));
+  border: 1px solid var(--eo-glass-border, rgba(44,44,44,.12)); box-shadow: 0 6px 16px -10px rgba(20,20,18,.35);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  opacity: 0; transform: translateY(-3px); pointer-events: none;
+  transition: opacity .16s ease, transform .16s ease;
+}
+.pn-bare-album:hover .pn-album-ctl, .pn-bare-album:focus-within .pn-album-ctl { opacity: 1; transform: none; pointer-events: auto; }
+.pn-album-ctl .pn-wall-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 5px; font-size: 10px; }
+.pn-bare-album .pn-photo-cap { opacity: 0; transition: opacity .16s ease; }
+.pn-bare-album .pn-photo:hover .pn-photo-cap { opacity: 1; }
+.pn-album-tip {
+  margin-top: 8px; padding: 10px 12px; border-radius: 12px; font-size: clamp(9px, 2.6cqw, 12px);
+  color: var(--pn-ink-2, #86868B); background: var(--eo-glass, rgba(255,255,255,.55));
+  border: 1px dashed var(--eo-glass-border, rgba(44,44,44,.14)); cursor: pointer; text-align: center;
+}
+.pn-album-empty { border-radius: 14px; background: var(--eo-glass, rgba(255,255,255,.4)); border: 1px dashed var(--eo-glass-border, rgba(44,44,44,.14)); padding: 10px; }
+.pn-album-more { margin-top: 4px; font-size: clamp(8px, 2.4cqw, 11px); color: var(--pn-ink-2, #86868B); text-align: center; }
+.pn-album-more .link { border: 0; background: transparent; color: var(--eo-primary-deep, #B4662F); font-weight: 700; cursor: pointer; font-size: inherit; padding: 0 2px; }
 
 /* ---- 地图 ---- */
 /* 地图四周留 8px 边框区：鼠标落在这里时事件冒泡到卡片 → 整卡移动；落在地图内则平移地图 */
@@ -2052,6 +2211,48 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 }
 .pn-body-map { display: flex; flex-direction: column; }
 .pn-body-map > .pn-big, .pn-body-map > .pn-foot { flex: none; }
+/* 满铺地图：卡片里只有地图，信息与控件以悬浮胶囊叠在图上 */
+.pn-map-full.pn-body-map-full { height: 100%; margin: 0; overflow: hidden; }
+.pn-map-full .pn-map { margin: 0; flex: 1; min-height: 0; border-radius: 0; height: 100%; background: transparent; }
+.pn-map-info {
+  position: absolute; left: 10px; top: 10px; z-index: 5; display: inline-flex; align-items: baseline; gap: 4px;
+  max-width: calc(100% - 104px); padding: 5px 10px; border-radius: 999px;
+  background: rgba(255,255,255,.86); border: 1px solid rgba(255,255,255,.7);
+  color: #2C2C2C; font-family: inherit; cursor: pointer;
+  box-shadow: 0 6px 16px -10px rgba(20,20,18,.4);
+  backdrop-filter: blur(10px) saturate(150%); -webkit-backdrop-filter: blur(10px) saturate(150%);
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+.pn-map-info:hover { transform: translateY(-1px); box-shadow: 0 10px 22px -12px rgba(20,20,18,.45); }
+.pn-map-info b { font-size: clamp(13px, 5.4cqw, 22px); font-weight: 800; line-height: 1; color: var(--eo-primary-deep, #B4662F); }
+.pn-map-info span { font-size: clamp(8.5px, 2.5cqw, 11px); font-weight: 600; color: #6E6B66; }
+.pn-map-info em {
+  font-style: normal; font-size: clamp(8px, 2.3cqw, 10.5px); color: #8A877F;
+  max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding-left: 6px; margin-left: 2px; border-left: 1px solid rgba(44,44,44,.14);
+}
+:global([data-theme='dark']) .pn-map-info { background: rgba(38,38,42,.82); border-color: rgba(255,255,255,.14); color: #EDEBE7; }
+:global([data-theme='dark']) .pn-map-info span, :global([data-theme='dark']) .pn-map-info em { color: #B9B5AD; border-left-color: rgba(255,255,255,.16); }
+.pn-map-lock {
+  position: absolute; right: 10px; top: 10px; z-index: 5;
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px;
+  border-radius: 999px; border: 1px solid rgba(255,255,255,.7);
+  background: rgba(255,255,255,.86); color: #5E5B55; font-family: inherit;
+  font-size: 10px; font-weight: 650; cursor: pointer; white-space: nowrap;
+  box-shadow: 0 6px 16px -10px rgba(20,20,18,.4);
+  backdrop-filter: blur(10px) saturate(150%); -webkit-backdrop-filter: blur(10px) saturate(150%);
+  transition: background .16s ease, color .16s ease, transform .16s ease;
+}
+.pn-map-lock:hover { transform: translateY(-1px); }
+.pn-map-lock.on { background: color-mix(in srgb, var(--eo-primary, #D67A42) 88%, #fff); border-color: transparent; color: #fff; }
+:global([data-theme='dark']) .pn-map-lock { background: rgba(38,38,42,.82); border-color: rgba(255,255,255,.14); color: #D8D4CC; }
+:global([data-theme='dark']) .pn-map-lock.on { background: color-mix(in srgb, var(--eo-primary, #D67A42) 78%, #2A2A2E); color: #fff; border-color: transparent; }
+.pn-map-full .pn-map-zoom {
+  right: 10px; top: auto; bottom: 10px; transform: none; padding: 3px;
+  background: rgba(255,255,255,.86); border: 1px solid rgba(255,255,255,.7);
+  box-shadow: 0 6px 16px -10px rgba(20,20,18,.4);
+}
+:global([data-theme='dark']) .pn-map-full .pn-map-zoom { background: rgba(38,38,42,.84); border-color: rgba(255,255,255,.14); }
 
 .pn-map-flag {
   font-size: clamp(8px, min(2.3cqw, 3cqh), 10.5px); font-weight: 800; color: var(--pn-ink, #2C2C2C);
@@ -2885,108 +3086,177 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
 .lsheet-pick-row.is-empty { opacity: .45; cursor: default; }
 .lsheet-pick-foot { display: flex; gap: 6px; padding-top: 4px; border-top: 1px solid rgba(44,44,44,.08); }
 
-/* ---- 天气详情浮层 ---- */
-/* ===== 天气详情浮层：毛玻璃悬浮面板 ===== */
+/* ---- 天气详情浮层（v3.1.1 对齐图2：宽幅雨雾天空 + 毛玻璃卡片） ---- */
 .wxs-overlay {
-  position: fixed; inset: 0; z-index: 9000;
+  position: fixed; inset: 0; z-index: 9700;
   display: flex; align-items: center; justify-content: center;
-  background: transparent;
+  background: rgba(14, 20, 30, .38);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  padding: 18px;
 }
 .wxs-glass {
-  width: min(440px, 92vw); max-height: 88vh; overflow-y: auto;
-  background: rgba(51, 65, 85, .82);
-  backdrop-filter: blur(24px) saturate(1.8);
-  -webkit-backdrop-filter: blur(24px) saturate(1.8);
-  border-radius: 24px;
-  box-shadow: 0 12px 48px rgba(0,0,0,.35);
-  padding: 24px;
-  color: #e2e8f0;
-  display: flex; flex-direction: column; gap: 16px;
+  position: relative; overflow: hidden;
+  width: min(1120px, 94vw); height: min(720px, 88vh);
+  border-radius: 26px;
+  border: 1px solid rgba(255, 255, 255, .22);
+  box-shadow: 0 26px 70px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .25);
+  color: #f1f6ff;
+  background: linear-gradient(155deg, #74869c 0%, #52657c 32%, #465a70 58%, #34475c 100%);
+  display: flex;
 }
+.wxs-glass:fullscreen { width: 100vw; height: 100vh; border-radius: 0; }
+.wxs-sky { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.wxs-clouds {
+  position: absolute; inset: -10%;
+  background:
+    radial-gradient(ellipse 42% 32% at 18% 12%, rgba(235, 243, 255, .38), transparent 70%),
+    radial-gradient(ellipse 38% 30% at 55% 6%, rgba(220, 233, 250, .30), transparent 72%),
+    radial-gradient(ellipse 46% 36% at 86% 20%, rgba(230, 240, 255, .26), transparent 70%),
+    radial-gradient(ellipse 55% 38% at 42% 60%, rgba(180, 200, 224, .22), transparent 75%);
+  filter: blur(2px);
+  opacity: .95;
+}
+.wxs-rain, .wxs-rain--far {
+  position: absolute; inset: -30% -10%;
+  background-image: repeating-linear-gradient(104deg, transparent 0 24px, rgba(255, 255, 255, .18) 25px 26px, transparent 27px 52px);
+  background-size: 150px 170px;
+  animation: wxsRain .85s linear infinite;
+  opacity: .65;
+}
+.wxs-rain--far {
+  background-image: repeating-linear-gradient(106deg, transparent 0 38px, rgba(255, 255, 255, .10) 39px 40px, transparent 41px 80px);
+  background-size: 230px 240px;
+  animation-duration: 1.5s;
+  opacity: .55;
+}
+.wxs-glass:not(.is-rainy) .wxs-rain,
+.wxs-glass:not(.is-rainy) .wxs-rain--far { display: none; }
+@keyframes wxsRain {
+  from { background-position: 0 0; }
+  to { background-position: -90px 170px; }
+}
+.wxs-content {
+  position: relative; z-index: 1; width: 100%;
+  padding: clamp(16px, 2.4vw, 26px);
+  display: flex; flex-direction: column; gap: 12px;
+  overflow-y: auto;
+}
+.wxs-content::-webkit-scrollbar { width: 6px; }
+.wxs-content::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); border-radius: 999px; }
 /* 顶栏 */
-.wxs-topbar { display: flex; align-items: center; gap: 8px; }
-.wxs-loc { font-size: 14px; color: #e2e8f0; white-space: nowrap; }
-.wxs-search-inline { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
-.wxs-search-inline input {
-  flex: 1; padding: 0 12px; height: 36px; border: none;
-  border-radius: 12px; background: rgba(255,255,255,.15);
-  color: #e2e8f0; font-size: 13px; outline: none; min-width: 0;
+.wxs-topbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
+.wxs-loc { display: flex; align-items: baseline; gap: 12px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wxs-loc b { font-size: clamp(13px, 1.5vw, 15px); font-weight: 700; color: #fff; }
+.wxs-loc span { font-size: clamp(11px, 1.3vw, 12.5px); color: rgba(255,255,255,.82); }
+.wxs-topright { display: flex; align-items: center; gap: 8px; flex: none; }
+.wxs-search-inline {
+  display: flex; align-items: center; gap: 2px;
+  height: 34px; padding: 0 4px 0 2px; border-radius: 999px;
+  background: rgba(255, 255, 255, .16); border: 1px solid rgba(255, 255, 255, .20);
+  backdrop-filter: blur(8px);
 }
-.wxs-search-inline input::placeholder { color: rgba(255,255,255,.6); }
+.wxs-search-inline input {
+  width: clamp(128px, 18vw, 210px); padding: 0 10px; height: 30px; border: none; background: transparent;
+  color: #fff; font-size: 12.5px; outline: none; min-width: 0;
+}
+.wxs-search-inline input::placeholder { color: rgba(255,255,255,.72); }
 .wxs-sbtn {
-  width: 28px; height: 28px; border: none; border-radius: 8px;
-  background: rgba(255,255,255,.1); color: #e2e8f0; cursor: pointer;
+  width: 26px; height: 26px; border: none; border-radius: 999px;
+  background: transparent; color: rgba(255,255,255,.9); cursor: pointer;
   display: grid; place-items: center; flex: none;
 }
+.wxs-sbtn:hover { background: rgba(255,255,255,.18); }
 .wxs-controls { display: flex; gap: 4px; flex: none; }
 .wxs-ctrl {
-  width: 28px; height: 28px; border: none; border-radius: 8px;
-  background: rgba(255,255,255,.1); color: #e2e8f0; cursor: pointer;
-  display: grid; place-items: center;
+  width: 30px; height: 30px; border: none; border-radius: 999px;
+  background: rgba(255, 255, 255, .14); color: #fff; cursor: pointer;
+  display: grid; place-items: center; transition: background .15s ease;
 }
+.wxs-ctrl:hover { background: rgba(255,255,255,.26); }
 /* 城市搜索结果 */
-.wxs-city-results { display: flex; flex-direction: column; gap: 2px; }
-.wxs-city-row {
-  display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
-  border: none; background: none; text-align: left; cursor: pointer; border-radius: 8px;
-  color: #e2e8f0;
+.wxs-city-results {
+  display: flex; flex-direction: column; gap: 2px; padding: 6px;
+  border-radius: 14px; background: rgba(30, 44, 62, .88);
+  border: 1px solid rgba(255,255,255,.16); backdrop-filter: blur(12px);
+  max-height: 190px; overflow-y: auto;
 }
-.wxs-city-row:hover { background: rgba(255,255,255,.06); }
-.wxs-city-row b { font-size: 14px; }
-.wxs-city-row span { font-size: 11px; color: rgba(255,255,255,.4); }
+.wxs-city-row {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
+  border: none; background: none; text-align: left; cursor: pointer; border-radius: 9px; color: #eef4ff;
+}
+.wxs-city-row:hover { background: rgba(255,255,255,.10); }
+.wxs-city-row b { font-size: 13.5px; }
+.wxs-city-row span { font-size: 11px; color: rgba(255,255,255,.55); }
 /* 大温度 */
-.wxs-hero { display: flex; align-items: baseline; gap: 24px; }
-.wxs-big-temp { font-size: 72px; font-weight: 300; line-height: 1; color: #fff; }
-.wxs-big-temp i { font-size: 36px; font-weight: 300; }
-.wxs-meta { display: flex; flex-direction: column; gap: 8px; }
-.wxs-aqi { display: flex; align-items: center; gap: 6px; font-size: 16px; color: #fff; }
-.wxs-desc { display: flex; align-items: center; gap: 6px; font-size: 16px; color: #fff; }
+.wxs-hero { display: flex; align-items: flex-start; gap: clamp(14px, 2.4vw, 30px); padding: 6px 2px 0; }
+.wxs-big-temp { font-size: clamp(58px, 6.6vw, 86px); font-weight: 300; line-height: .92; color: #fff; letter-spacing: -2px; }
+.wxs-big-temp i { font-size: .48em; font-weight: 300; vertical-align: top; }
+.wxs-meta { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
+.wxs-aqi { display: flex; align-items: center; gap: 6px; font-size: 14.5px; color: #fff; }
+.wxs-aqi em { font-style: normal; font-size: 12px; opacity: .78; }
+.wxs-desc { display: flex; align-items: center; gap: 6px; font-size: 14.5px; color: #fff; }
 .wxs-ico { width: 18px; height: 18px; }
 /* 健康提示 */
-.wxs-tip { font-size: 14px; color: #cbd5e1; line-height: 1.5; }
-/* 指标行 */
-.wxs-metrics { display: flex; flex-wrap: wrap; gap: 8px 20px; }
-.wxs-metrics span { font-size: 14px; color: #e2e8f0; }
+.wxs-tip { font-size: 13.5px; color: rgba(244, 249, 255, .9); line-height: 1.55; padding: 0 2px; }
+/* 指标胶囊行 */
+.wxs-metrics { display: flex; flex-wrap: wrap; gap: 7px; }
+.wxs-metrics span {
+  font-size: 12.5px; color: rgba(255,255,255,.92);
+  padding: 5px 10px; border-radius: 8px;
+  background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.12);
+}
 /* 卡片区块 */
 .wxs-card {
-  background: rgba(255,255,255,.08);
-  border-radius: 16px; padding: 16px;
+  background: rgba(255, 255, 255, .13);
+  border: 1px solid rgba(255, 255, 255, .13);
+  border-radius: 18px; padding: 14px 16px;
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
 }
-.wxs-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.wxs-card-title { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 500; color: #e2e8f0; }
-.wxs-tabs { display: flex; gap: 4px; background: rgba(255,255,255,.1); border-radius: 10px; padding: 2px; }
+.wxs-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.wxs-card-title { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: rgba(255,255,255,.92); }
+.wxs-tabs { display: flex; gap: 2px; background: rgba(255,255,255,.12); border-radius: 999px; padding: 2px; }
 .wxs-tab {
-  width: 36px; height: 32px; border: none; border-radius: 8px;
-  background: none; color: rgba(255,255,255,.5); cursor: pointer;
-  display: grid; place-items: center;
+  width: 34px; height: 26px; border: none; border-radius: 999px;
+  background: none; color: rgba(255,255,255,.62); cursor: pointer;
+  display: grid; place-items: center; transition: background .15s ease, color .15s ease;
 }
-.wxs-tab.on { background: rgba(255,255,255,.2); color: #fff; }
+.wxs-tab.on { background: rgba(255,255,255,.30); color: #fff; }
 /* 逐小时 */
 .wxs-hours-wrap { position: relative; }
-.wxs-hours { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 28px; }
+.wxs-hours { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 30px; }
 .wxs-hours::-webkit-scrollbar { height: 0; }
-.wxs-h { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 56px; }
-.wxs-h-h { font-size: 14px; font-weight: 500; color: #fff; }
-.wxs-h-ico { width: 22px; height: 22px; }
-.wxs-h-t { font-size: 14px; color: #fff; }
-.wxs-line { width: 100%; height: 28px; position: absolute; left: 0; bottom: 0; pointer-events: none; }
-.wxs-line polyline { fill: none; stroke: #fff; stroke-width: 2; }
+.wxs-h { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 58px; flex: none; }
+.wxs-h-h { font-size: 12.5px; color: rgba(255,255,255,.9); }
+.wxs-h-ico { width: 24px; height: 24px; color: #fff; }
+.wxs-h-t { font-size: 12.5px; color: #fff; font-weight: 600; }
+.wxs-line { width: 100%; height: 32px; position: absolute; left: 0; bottom: 0; pointer-events: none; }
+.wxs-line polyline { fill: none; stroke: rgba(255,255,255,.92); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 /* 7日预报 */
-.wxs-days { display: flex; gap: 0; overflow-x: auto; }
+.wxs-days { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(112px, 1fr); gap: 4px; overflow-x: auto; }
 .wxs-days::-webkit-scrollbar { height: 0; }
 .wxs-day {
   display: flex; flex-direction: column; align-items: center; gap: 6px;
-  min-width: 60px; padding: 12px 8px; border-radius: 12px;
-  background: transparent;
+  min-width: 0; padding: 12px 8px; border-radius: 14px; background: transparent;
 }
-.wxs-day.on { background: rgba(255,255,255,.12); }
-.wxs-day + .wxs-day { border-left: 1px solid rgba(255,255,255,.05); }
-.wxs-day-k { font-size: 15px; font-weight: 500; color: #fff; }
-.wxs-day-date { font-size: 13px; color: #e2e8f0; }
-.wxs-day-ico { width: 24px; height: 24px; }
-.wxs-day-d { font-size: 14px; color: #fff; }
-.wxs-day-t { font-size: 15px; font-weight: 500; color: #fff; }
-.wxs-foot { font-size: 12px; color: rgba(255,255,255,.3); text-align: right; }
+.wxs-day.on { background: rgba(255,255,255,.14); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+.wxs-day + .wxs-day { border-left: 1px solid rgba(255,255,255,.08); }
+.wxs-day-k { font-size: 13.5px; font-weight: 600; color: #fff; }
+.wxs-day-date { font-size: 11.5px; color: rgba(255,255,255,.76); }
+.wxs-day-ico { width: 28px; height: 28px; color: #fff; }
+.wxs-day-d { font-size: 12.5px; color: rgba(255,255,255,.9); }
+.wxs-day-t { font-size: 12.5px; font-weight: 600; color: #fff; }
+.wxs-day-t small { font-weight: 400; opacity: .7; }
+.wxs-foot { font-size: 11px; color: rgba(255,255,255,.45); text-align: right; }
+@media (max-width: 720px) {
+  .wxs-overlay { padding: 10px; }
+  .wxs-glass { width: 96vw; height: 90vh; border-radius: 22px; }
+  .wxs-content { padding: 14px; gap: 10px; }
+  .wxs-loc { max-width: 100%; }
+  .wxs-topright { width: 100%; justify-content: space-between; }
+  .wxs-search-inline { flex: 1; }
+  .wxs-search-inline input { width: 100%; flex: 1; }
+  .wxs-big-temp { font-size: 64px; }
+}
 
 /* 3.0 拖拽改期：幽灵标签 + 日历落点高亮 */
 .drag-ghost {
@@ -3093,4 +3363,215 @@ const meta = computed(() => PANEL_META[props.kind] || PANEL_META.backpack)
   background: color-mix(in srgb, var(--accent, #E2A94F) 12%, transparent);
 }
 .pn-note-cnt { font-size: clamp(8px, 2.2cqw, 10px); opacity: .5; font-variant-numeric: tabular-nums; }
+
+/* ===== v3.2.3 面板卡片统一层级与内容设计 ===== */
+/* 统一卡头：彩色图标块 + 标题 + 分隔细线；操作按钮悬停出现 */
+.pn-head {
+  gap: clamp(6px, 1.8cqw, 10px); font-weight: 750; letter-spacing: -.015em;
+  padding-bottom: clamp(3px, 1.1cqh, 6px);
+  border-bottom: 1px solid color-mix(in srgb, var(--pn-ink, #2C2C2C) 8%, transparent);
+}
+.pn-head .pn-ico { border-radius: clamp(7px, 2.4cqw, 10px); }
+.pn-head .pn-title { font-weight: 750; }
+.pn:not(.pn-full) > .pn-body { margin-top: clamp(5px, 1.6cqh, 9px); }
+/* 底部入口统一为轻胶囊 */
+.pn-more-link {
+  padding: 3px 10px; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #E2A94F) 11%, transparent);
+}
+.pn-more-link:hover { background: color-mix(in srgb, var(--accent, #E2A94F) 19%, transparent); }
+.pn-foot { opacity: .68; }
+.pn-line { padding-top: clamp(3px, 1cqh, 6px); padding-bottom: clamp(3px, 1cqh, 6px); }
+.pn-line:first-child { border-top: 0; }
+
+/* ---- 数据可视化：完成率环 + 分类横条 + 近 7 天活跃 ---- */
+.pn-stats .st-ring { width: clamp(36px, 14cqw, 58px); }
+.pn-stats .st-ring-bg, .pn-stats .st-ring-fg { stroke-width: 4.4; }
+.pn-stats .st-ring-fg { stroke: color-mix(in srgb, var(--accent, #7C90A9) 82%, #2C2C2C); }
+.pn-stats .st-ring-n { font-size: clamp(11px, 3.6cqw, 17px); }
+.pn-stats .st-hero { gap: clamp(7px, 2.6cqw, 12px); padding: clamp(1px, .6cqh, 4px) 0; }
+.pn-stats .st-hero-l { opacity: .62; letter-spacing: .04em; font-size: clamp(9px, 2.3cqw, 10.5px); font-weight: 750; }
+.pn-stats .st-hero-s {
+  display: flex; align-items: baseline; gap: 3px;
+  font-size: clamp(15px, 4.8cqw, 22px); font-weight: 800; line-height: 1.16;
+}
+.pn-stats .st-hero-s span { font-weight: 600; font-size: .5em; opacity: .55; }
+.pn-stats .st-chips { margin-top: clamp(2px, .8cqh, 4px); gap: 3px; }
+.pn-stats .st-chip {
+  opacity: .92; font-weight: 600; padding: 1px clamp(5px, 1.6cqw, 8px);
+  background: color-mix(in srgb, var(--pn-ink, #2C2C2C) 6%, transparent);
+}
+.pn-stats .st-cats { gap: clamp(3px, 1cqh, 6px); }
+.pn-stats .st-cat { gap: 6px; }
+.pn-stats .st-cat-l {
+  width: auto; min-width: clamp(32px, 10.5cqw, 44px);
+  display: inline-flex; align-items: center; gap: 4px; opacity: .82; font-weight: 600;
+}
+.pn-stats .st-cat-l i { width: 5px; height: 5px; border-radius: 50%; flex: none; }
+.pn-stats .st-cat-track { height: clamp(4px, 1.3cqh, 7px); background: color-mix(in srgb, var(--pn-ink, #2C2C2C) 8%, transparent); }
+.pn-stats .st-cat-n { width: clamp(20px, 6.5cqw, 28px); opacity: .68; font-weight: 650; }
+.pn-stats .st-week-head { opacity: .68; }
+.pn-stats .st-bars7 { border-bottom-color: color-mix(in srgb, var(--pn-ink, #2C2C2C) 10%, transparent); }
+.pn-stats .st-bar7.today i { background: linear-gradient(180deg, var(--accent, #E2A94F), color-mix(in srgb, var(--accent, #E2A94F) 45%, transparent)); }
+.pn.short .pn-stats .st-ring { width: clamp(32px, 12cqw, 44px); }
+.pn.short .pn-stats .st-cats { gap: 3px; }
+.pn.short .pn-stats .st-cat:nth-child(n+4) { display: none; }
+
+/* ---- 天气卡：大温度 + 右侧天气图标 + 指标胶囊；矮卡自动收起曲线 ---- */
+.wx-card {
+  gap: clamp(2px, 1cqh, 6px); border-radius: 18px;
+  padding: clamp(9px, 3cqw, 16px) clamp(10px, 3.2cqw, 18px);
+}
+.wx-card .wx-city { font-weight: 700; letter-spacing: .01em; opacity: .9; }
+.wx-card-main { align-items: center; margin-top: clamp(1px, .8cqh, 4px); }
+.wx-big { font-size: clamp(28px, 17cqw, 64px); font-weight: 680; }
+.wx-card-side { align-items: flex-end; gap: 1px; padding-top: 0; }
+.wx-card-side .wx-ico {
+  width: clamp(28px, 10cqw, 46px); height: clamp(28px, 10cqw, 46px);
+  margin-bottom: 1px; filter: drop-shadow(0 3px 8px rgba(0, 0, 0, .28));
+}
+.wx-card-side .wx-cond { font-size: clamp(10px, 2.7cqw, 12.5px); font-weight: 700; }
+.wx-card-side .wx-hl { font-size: clamp(8.5px, 2.2cqw, 10.5px); opacity: .62; }
+.wx-metrics { gap: clamp(3px, 1.1cqw, 7px); margin-top: clamp(4px, 1.6cqh, 10px); }
+.wx-metrics > span {
+  padding: clamp(3px, 1.2cqh, 6px) clamp(5px, 1.4cqw, 8px); border-radius: 10px;
+  background: rgba(255, 255, 255, .07); border: 1px solid rgba(255, 255, 255, .05); gap: 2px;
+}
+.wx-metrics i { font-size: clamp(8px, 2.1cqw, 9.5px); opacity: .56; }
+.wx-metrics b { font-size: clamp(9.5px, 2.5cqw, 11.5px); font-weight: 700; }
+.wx-trend { margin-top: clamp(3px, 1.2cqh, 7px); }
+.wx-foot { opacity: .32; }
+.pn.sz-xs .wx-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pn.short .wx-card { padding: clamp(8px, 2.8cqw, 13px) clamp(9px, 3cqw, 15px); gap: 1px; }
+.pn.short .wx-big { font-size: clamp(24px, 13cqw, 44px); }
+.pn.short .wx-card-side .wx-ico { width: clamp(22px, 7.5cqw, 34px); height: clamp(22px, 7.5cqw, 34px); }
+.pn.short .wx-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 4px; gap: 3px; }
+.pn.short .wx-metrics > span { flex-direction: row; align-items: baseline; justify-content: space-between; padding: 2px 6px; }
+.pn.short .wx-trend, .pn.short .wx-foot { display: none; }
+/* 数据可视化空状态：保留仪表盘骨架 + 占位指标，不再大片留白 */
+.st-cat-empty { display: flex; flex-direction: column; gap: clamp(4px, 1.2cqh, 7px); flex: none; }
+.st-cat-ghosts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(4px, 1.4cqw, 7px); }
+.st-cat-ghosts span {
+  display: flex; flex-direction: column; gap: 1px; min-width: 0;
+  padding: clamp(4px, 1.4cqh, 7px) clamp(6px, 1.8cqw, 9px);
+  border-radius: 10px; background: color-mix(in srgb, var(--pn-ink, #2C2C2C) 6%, transparent);
+}
+.st-cat-ghosts i { font-style: normal; font-size: clamp(8.5px, 2.2cqw, 10px); opacity: .55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-cat-ghosts b { font-size: clamp(12px, 3.8cqw, 17px); font-weight: 750; opacity: .5; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.st-empty-tip { font-size: clamp(9.5px, 2.6cqw, 11px); opacity: .68; line-height: 1.45; }
+.st-hero.is-empty .st-ring-fg { opacity: .32; }
+.st-hero.is-empty .st-ring-n { opacity: .62; }
+/* 去掉内层重复标题/无效 tab 后，放大完成率环与三块指标，避免卡面头重脚轻 */
+.pn-stats .st-hero { gap: clamp(8px, 3cqw, 14px); padding: 0 0 clamp(2px, .8cqh, 5px); }
+.pn-stats .st-ring { width: clamp(44px, 17cqw, 68px); }
+.pn-stats .st-ring-n { font-size: clamp(12px, 4.2cqw, 19px); }
+.pn-stats .st-cat-empty { gap: clamp(5px, 1.5cqh, 8px); }
+.pn-stats .st-cat-ghosts span { padding: clamp(5px, 1.8cqh, 9px) clamp(7px, 2cqw, 11px); border-radius: 11px; }
+.pn-stats .st-cat-ghosts i { font-size: clamp(9px, 2.4cqw, 10.5px); opacity: .62; }
+.pn-stats .st-cat-ghosts b { font-size: clamp(15px, 4.8cqw, 21px); opacity: .72; color: var(--pn-ink, #2C2C2C); }
+.pn.short .pn-stats .st-ring { width: clamp(40px, 15cqw, 54px); }
+
+/* 天气加载骨架 / 失败态：与深色天气卡同质感 */
+.wx-skeleton {
+  padding: clamp(9px, 3cqw, 16px) clamp(10px, 3.2cqw, 18px);
+  gap: clamp(4px, 1.4cqh, 8px); align-items: stretch; justify-content: flex-start; opacity: 1;
+  background: linear-gradient(155deg, #3A3A41 0%, #2B2B31 55%, #242428 100%);
+}
+.wx-sk {
+  display: block; border-radius: 8px;
+  background: linear-gradient(90deg, rgba(255,255,255,.07) 25%, rgba(255,255,255,.16) 37%, rgba(255,255,255,.07) 63%);
+  background-size: 300% 100%; animation: wx-shimmer 1.5s ease infinite;
+}
+.wx-sk-top { height: 9px; width: 40%; border-radius: 4px; }
+.wx-sk-big { height: clamp(26px, 13cqw, 48px); width: 36%; border-radius: 10px; margin-top: 3px; }
+.wx-sk-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-top: auto; }
+.wx-sk-row i { display: block; height: clamp(20px, 8cqh, 32px); border-radius: 9px; background: rgba(255,255,255,.07); }
+.wx-skel-txt { font-size: clamp(8.5px, 2.2cqw, 10px); color: #CFCFD4; opacity: .55; text-align: right; }
+@keyframes wx-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+.wx-fail {
+  background: linear-gradient(155deg, #3A3A41 0%, #2B2B31 60%, #242428 100%);
+  color: #DCDCE0;
+}
+.wx-retry {
+  margin-top: 2px; padding: 3px 12px; border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.1);
+  color: #F0F0F3; font-family: inherit; font-size: clamp(9.5px, 2.4cqw, 11px); font-weight: 600; cursor: pointer;
+}
+.wx-retry:hover { background: rgba(255,255,255,.18); }
+@media (prefers-reduced-motion: reduce) { .wx-sk { animation: none; } }
+
+/* ===== v3.2.11 可读性：提高面板卡次要文字的最低不透明度，避免在淡彩卡面上发虚 ===== */
+.pn-unit { opacity: .76; }
+.pn-sub { opacity: .86; }
+.pn-foot { opacity: .84; }
+.pn-empty { opacity: .84; }
+.pn-bar-num { opacity: .84; }
+.pn-line-right { opacity: .8; }
+.pn-note-card__body { opacity: .82; }
+.pn-note-card__empty { opacity: .66; }
+.pn-note-cnt { opacity: .72; }
+.pn-group-l { opacity: .76; }
+.pn-task__date { opacity: .76; }
+.pn-task.done .pn-task__title { opacity: .68; }
+.pn-group.g-done .pn-group-l { opacity: .56; }
+.pn-led__date { opacity: .74; }
+.pn-led__cat { opacity: .92; }
+.pn-led__cat i { opacity: .76; }
+.pn-col-x { opacity: .74; }
+.pn-game__h { opacity: .82; }
+.cal-wd span { opacity: .74; }
+.cal-cell.out { opacity: .5; }
+.cal-items i.done { opacity: .56; }
+.cal-lunar { opacity: .62; }
+.ca-week { opacity: .8; }
+.ca-month-l { opacity: .74; }
+.ca-time { opacity: .78; }
+.ca-row.done .ca-title { opacity: .66; }
+.ca-empty { opacity: .74; }
+.ca-sec-l { opacity: .78; }
+.td-hero-n span { opacity: .72; }
+.td-hero-s { opacity: .78; }
+.led-today-l { opacity: .8; }
+.led-today-n i { opacity: .74; }
+.led-bal { opacity: .8; }
+.led-legend-i { opacity: .86; }
+.led-legend-empty { opacity: .68; }
+.led-week-i em { opacity: .72; }
+.led-sum i { opacity: .74; }
+.led-x { opacity: .68; }
+.pn-stats .st-hero-l { opacity: .8; }
+.pn-stats .st-hero-s span { opacity: .7; }
+.pn-stats .st-cat-n { opacity: .8; }
+.pn-stats .st-week-head { opacity: .8; }
+.pn-stats .st-cat-ghosts i { opacity: .8; }
+.pn-stats .st-cat-ghosts b { opacity: .82; }
+.st-ring-n i { opacity: .72; }
+.st-cat-l { opacity: .84; }
+.st-cat-n { opacity: .74; }
+.st-week-head { opacity: .8; }
+.st-bar7 span { opacity: .72; }
+.st-cat-ghosts i { opacity: .76; }
+.st-cat-ghosts b { opacity: .76; }
+.st-empty-tip { opacity: .84; }
+.st-mini-n i { opacity: .72; }
+.st-lg-i { opacity: .84; }
+.st-hero.is-empty .st-ring-n { opacity: .8; }
+.bag-hero-s { opacity: .82; }
+.bag-badge span { opacity: .82; }
+.col-hero-n i { opacity: .74; }
+.col-hero-s { opacity: .76; }
+.ach-hero-n i { opacity: .74; }
+.ach-hero-l { opacity: .78; }
+.ach-empty { opacity: .72; }
+.wx-card .wx-city { opacity: .92; }
+.wx-desc { opacity: .86; }
+.wx-day-k { opacity: .78; }
+.wx-day-t b { opacity: .72; }
+.wx-card-side .wx-hl { opacity: .8; }
+.wx-hl { opacity: .8; }
+.wx-metrics i { opacity: .74; }
+.wx-trend-x i { opacity: .72; }
+.wx-foot { opacity: .58; }
+.wx-big i { opacity: .76; }
+.wx-temp i { opacity: .76; }
 </style>

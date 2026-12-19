@@ -115,12 +115,16 @@ export const SPACE_TEMPLATES = {
   travel: {
     name: '旅行规划', color: '#6FAFC6',
     nodes: [
-      // 主视图：旅行看板——统计+行程/笔记/预算/照片分区
-      { kind: 'panel', panelKind: 'templateBoard', filterTag: 'travel', x: 40, y: 0, w: 760, h: 480, title: '旅行看板 · 总览' },
-      { kind: 'panel', panelKind: 'map', x: 820, y: 0, w: 440, h: 300, title: '目的地地图' },
-      { kind: 'panel', panelKind: 'calendar', x: 820, y: 320, w: 440, h: 280, title: '行程日历' },
-      { kind: 'card', cardKind: 'note', title: '旅行看板用法：Todo/账本/相册/笔记加「旅行」标签即自动汇入分区；地图与日历看时空', x: 40, y: 500, w: 760, h: 100 }
+      // 主视图：旅行看板——统计+行程/笔记/预算/照片分区（v3.2.1 精简周边卡片，地图放大满铺）
+      { kind: 'panel', panelKind: 'templateBoard', filterTag: 'travel', x: 40, y: 0, w: 760, h: 560, title: '旅行看板 · 总览' },
+      { kind: 'panel', panelKind: 'map', x: 840, y: 0, w: 560, h: 400, title: '足迹地图' },
+      { kind: 'panel', panelKind: 'calendar', x: 840, y: 420, w: 560, h: 300, title: '行程日历' }
     ]
+  },
+  // v3.2.1 地图墙：足迹护照空间（与「足迹」页合并入口，也可在画布新建空间时选择）
+  mapwall: {
+    name: '地图墙', color: '#6FAFC6',
+    nodes: []
   }
 }
 
@@ -1130,7 +1134,68 @@ export class Workspace {
       rootSpace.legacyV21Purged = 2
       this._migrated = true
     }
-    this.currentId = spaces[raw.currentId] ? raw.currentId : 'root'
+    // v3.2.2：默认子空间改版——移除「创作空间 / 生活记录」，改为「旅行规划 / 地图墙」
+    // 只处理仍保留默认名称的两个空间；用户自建的额外卡片移到根空间保留，不丢数据。
+    if (rootSpace && !rootSpace.defaultRoomsV322) {
+      const norm = (s) => String(s || '').replace(/\s+/g, '').trim()
+      const legacyDefs = [
+        { id: 'sp_create', name: '创作空间', seed: ['① 灵感', '② 写作', '③ 素材与复盘', '灵感池', '本周短篇', '配乐清单', '结构草图', '选题池', '写作进度', '素材库', '发布复盘'] },
+        { id: 'sp_life', name: '生活记录', seed: ['① 今天', '② 记录', '今日三件事', '习惯打卡', '本月清单', '周末去处', '心情速记', '本月账本'] }
+      ]
+      const killSpaceIds = new Set()
+      legacyDefs.forEach(({ id, name, seed }) => {
+        const sp = this.spaces[id]
+        if (!sp || norm(sp.name) !== norm(name)) return
+        const seedSet = new Set(seed.map((t) => norm(t)))
+        this.nodes.forEach((n) => {
+          if (n.spaceId !== id) return
+          const title = norm(n.title)
+          // 示例卡片（或没有标题的默认卡片）随空间删除；用户自建卡片移到根空间原坐标保留
+          if (title && !seedSet.has(title)) {
+            n.spaceId = 'root'
+            n.parentId = null
+            n.childrenIds = []
+          }
+        })
+        killSpaceIds.add(id)
+      })
+      if (killSpaceIds.size) {
+        const killNodeIds = new Set()
+        this.nodes.forEach((n) => {
+          if (killSpaceIds.has(n.spaceId)) killNodeIds.add(n.id)
+          if (n.kind === 'space' && killSpaceIds.has(n.targetSpaceId)) killNodeIds.add(n.id)
+        })
+        this.nodes = this.nodes.filter((n) => !killNodeIds.has(n.id))
+        this.edges = this.edges.filter((e) => !killNodeIds.has(e.fromId) && !killNodeIds.has(e.toId) && !killSpaceIds.has(e.spaceId))
+        this.drawings = this.drawings.filter((d) => !killSpaceIds.has(d.spaceId))
+        Object.keys(this.groups || {}).forEach((gid) => { if (killSpaceIds.has(this.groups[gid].spaceId)) delete this.groups[gid] })
+        killSpaceIds.forEach((sid) => { delete this.spaces[sid] })
+        rootSpace.childIds = (rootSpace.childIds || []).filter((id) => !killSpaceIds.has(id))
+        // 旧版默认首页整理已完成，避免后续 tidyHomeV3 把保留到根空间的用户便利贴当成说明卡清理
+        rootSpace.homeV3 = true
+      }
+      // 补建 旅行规划 / 地图墙（已有同名或同视图空间则跳过，幂等）
+      const addDefaultSpace = (name, viewMode, color) => {
+        const exists = Object.values(this.spaces).some((sp) =>
+          sp.id !== 'root' && (sp.viewMode === viewMode || norm(sp.name) === norm(name)))
+        if (exists) return
+        const pos = this.findFreeSpot('root', 220, 118, -660, 80)
+        const sp = emptySpace('sp_' + viewMode + '_' + Date.now().toString(36), name, 'root', { x: 0, y: 0, s: 1 })
+        sp.viewMode = viewMode
+        this.spaces[sp.id] = sp
+        rootSpace.childIds.push(sp.id)
+        this.addNode({
+          spaceId: 'root', kind: 'space', title: name,
+          x: pos.x, y: pos.y, w: 220, h: 118, targetSpaceId: sp.id,
+          color, silent: true
+        })
+      }
+      addDefaultSpace('旅行规划', 'travel', '#6FAFC6')
+      addDefaultSpace('地图墙', 'mapwall', '#D9A06E')
+      rootSpace.defaultRoomsV322 = true
+      this._migrated = true
+    }
+    this.currentId = this.spaces[raw.currentId] ? raw.currentId : 'root'
     // 清理孤儿引用
     const idSet = new Set(this.nodes.map((n) => n.id))
     this.nodes.forEach((n) => {
@@ -1276,6 +1341,7 @@ export class Workspace {
         kind: o.kind || 'note',
         title: o.title || '节点',
         body: o.body || '',
+        text: o.text || '',
         x: o.x || 0, y: o.y || 0, w: o.w || 240, h: o.h || 148,
         color: o.color !== undefined ? o.color : autoColor(o.title || o.id || 'x', 'warm'),
         parentId: o.parentId || null,
@@ -1297,20 +1363,21 @@ export class Workspace {
       })
     }
 
-    // 欢迎卡
+    // 欢迎卡：保留旧 kind:'note'（不参与「根空间是否已有数据卡片」判断），
+    // 让 homeSeed 能正常播种 12 张默认仪表盘卡片；下次加载会自动迁移为 memo 并套用新卡面排版。
+    const welcomeText = '在这里，文件不再排成列表。\n把想法拖到任意位置，用「空间」收纳世界。\n\n**快捷操作**\n\n- 双击空白：新建节点\n- Tab / Enter：子节点 / 同级节点\n- 滚轮：平移，Ctrl + 滚轮：缩放\n- 空格 + 拖拽：抓手漫游'
     const welcome = mk({
       id: 'n_welcome', title: '无限画布工作区', kind: 'note',
-      body: '在这里，文件不再排成列表。\n把想法拖到任意位置，用「空间」收纳世界。\n\n· 双击空白：新建节点\n· Tab / Enter：子节点 / 同级节点\n· 滚轮：平移，Ctrl + 滚轮：缩放\n· 空格 + 拖拽：抓手漫游',
+      body: welcomeText, text: welcomeText,
       x: -640, y: -260, w: 380, h: 258, color: '#E8B86D', z: 2
     })
     welcome.w = 380; welcome.h = 258
 
-    // 子空间卡片
+    // 子空间卡片（v3.2.2：取消创作空间 / 生活记录，改为旅行规划 / 地图墙）
     const spaces = [
-      { id: 'sp_create', name: '创作空间', x: -660, y: 80, color: '#E8B86D' },
-      { id: 'sp_life', name: '生活记录', x: -660, y: 240, color: '#9DB3A0' },
-      { id: 'sp_media', name: '媒体库', x: -660, y: 400, color: '#A8BBCB' },
-      // v3.1.4 补书架空间（用户反馈主页缺书架）
+      { id: 'sp_travel', name: '旅行规划', x: -660, y: 80, color: '#6FAFC6', viewMode: 'travel' },
+      { id: 'sp_mapwall', name: '地图墙', x: -660, y: 240, color: '#D9A06E', viewMode: 'mapwall' },
+      { id: 'sp_media', name: '媒体库', x: -660, y: 400, color: '#A8BBCB', viewMode: 'media' },
       { id: 'sp_bookshelf', name: '书架', x: -660, y: 560, color: '#DCD6C8', viewMode: 'bookshelf' }
     ]
     spaces.forEach((s) => {
@@ -1321,51 +1388,7 @@ export class Workspace {
       mk({ kind: 'space', title: s.name, x: s.x, y: s.y, w: 220, h: 118, color: s.color, targetSpaceId: s.id, z: 6 })
     })
 
-    // 创作空间：局部脑图 + 手绘示意
-    const cRoom = this.spaces.sp_create
-    cRoom.camera = { x: 460, y: 160, s: 0.75 }
-    const ideas = [
-      { id: 'cz1', zone: true, title: '① 灵感', body: '零散想法先丢这里', x: -40, y: -180, w: 220, h: 60, color: '#E8B86D' },
-      { id: 'cz2', zone: true, title: '② 写作', body: '一篇一篇推进', x: 360, y: -180, w: 220, h: 60, color: '#C99C8C' },
-      { id: 'cz3', zone: true, title: '③ 素材与复盘', body: '素材 / 发布 / 复盘', x: 760, y: -180, w: 220, h: 60, color: '#9DB3A0' },
-      { id: 'c1', title: '灵感池', body: '把散落的想法先丢进来\n\n- 一句话也能记\n- 先别评判', x: -40, y: -80, w: 250, h: 150, color: '#E8B86D' },
-      { id: 'c2', title: '本周短篇', body: '## 三个片段\n- 海边的信号塔\n- 地铁末班车\n- 没有寄出的信', x: 360, y: -80, w: 260, h: 160, color: '#C99C8C' },
-      { id: 'c3', title: '配乐清单', body: '钢琴 / 环境音 / 磁带质感', x: 360, y: 140, w: 240, h: 110, color: '#A8BBCB' },
-      { id: 'c4', title: '结构草图', body: '开头 → 回声 → 收束', x: 360, y: 290, w: 240, h: 100, color: '#9DB3A0' },
-      // v3.1.5 预设模板（参考 B站/Notion 创作类热门模板结构：选题池 → 进度 → 素材 → 复盘）
-      { id: 'c5', title: '选题池', body: '- [ ] 城市夜行观察\n- [ ] 一件旧物的来历\n- [ ] 一段没说完的对话\n- [ ] 重新讲一个老故事', x: 760, y: -80, w: 270, h: 190, color: '#E8B86D' },
-      { id: 'c6', title: '写作进度', body: '初稿 0%\n二稿 0%\n配图 0%\n校对 0%\n\n> 每完成一步就改一次百分比', x: 760, y: 150, w: 250, h: 170, color: '#C99C8C' },
-      { id: 'c7', title: '素材库', body: '照片 / 引文 / 参考链接 / 音乐\n\n把素材先堆进来，写作时再挑', x: 760, y: 360, w: 250, h: 130, color: '#A8BBCB' },
-      { id: 'c8', title: '发布复盘', body: '这次的亮点：\n下次要改：\n读者反馈：', x: 760, y: 530, w: 240, h: 150, color: '#9DB3A0' }
-    ]
-    const cNodes = ideas.map((o) => {
-      if (o.zone) return mk(Object.assign({ spaceId: 'sp_create', z: 12 }, o))
-      const n = mk(Object.assign({ spaceId: 'sp_create', parentId: o.id === 'c1' ? null : 'c1', z: 10 }, o))
-      if (o.id !== 'c1') { this.nodeById('c1').childrenIds.push(n.id); this._addEdgeInternal('c1', n.id, 'curve', 'mind', true) }
-      return n
-    })
-    cNodes.forEach((n) => { n.spaceId = 'sp_create' })
-    this.edges.forEach((e) => { if (e.fromId === 'c1') e.spaceId = 'sp_create' })
-
-    // 生活记录（v3.1.5 预设模板：今日三件事 / 习惯打卡 / 本月账本 / 心情速记）
-    const lRoom = this.spaces.sp_life
-    lRoom.camera = { x: 180, y: 120, s: 0.85 }
-    // 分区标题（生活记录：今天 / 记录）
-    mk({ spaceId: 'sp_life', title: '① 今天', body: '当天要做的事', x: -100, y: -210, w: 220, h: 60, color: '#E8B86D' })
-    mk({ spaceId: 'sp_life', title: '② 记录', body: '清单 / 账本 / 心情', x: 320, y: -210, w: 220, h: 60, color: '#A8BBCB' })
-    mk({ spaceId: 'sp_life', title: '今日三件事', body: '1. \n2. \n3. \n\n完成就打勾，别贪多', x: -100, y: -120, w: 250, h: 150, color: '#E8B86D' })
-    mk({ spaceId: 'sp_life', title: '习惯打卡', body: '早睡   ○ ○ ○ ○ ○ ○ ○\n运动   ○ ○ ○ ○ ○ ○ ○\n阅读   ○ ○ ○ ○ ○ ○ ○\n记账   ○ ○ ○ ○ ○ ○ ○', x: -100, y: 80, w: 280, h: 170, color: '#9DB3A0' })
-    mk({ spaceId: 'sp_life', title: '本月清单', body: '- [x] 搬家\n- [ ] 看完三本书\n- [ ] 给阳台装一盏灯', x: -100, y: 300, w: 260, h: 170, color: '#9DB3A0' })
-    mk({ spaceId: 'sp_life', title: '周末去处', body: '山里 · 旧书店 · 河边', x: 320, y: -120, w: 230, h: 120, color: '#C99C8C' })
-    mk({ spaceId: 'sp_life', title: '心情速记', body: '今天最开心的一件事：\n\n今天想记住的一句话：', x: 320, y: 60, w: 260, h: 150, color: '#C99C8C' })
-    mk({ spaceId: 'sp_life', title: '本月账本', body: '收入：\n支出：\n结余：\n\n大额支出记一笔', x: 320, y: 260, w: 240, h: 150, color: '#A8BBCB' })
-
-    // 媒体库
-    const mRoom = this.spaces.sp_media
-    mRoom.camera = { x: 0, y: 0, s: 1 }
-    mk({ spaceId: 'sp_media', kind: 'file', title: '拖入图片 / 视频', body: '也可以连接一个外部媒体文件夹\n递归扫描最深 5 层。', x: -40, y: -30, w: 300, h: 150, color: '#A8BBCB' })
-
-    // 根画布上的手绘：一条温和的下划线 + 星形，证明绘画层与节点共存
+    // 根画布上的手绘：一条温和的下划线，证明绘画层与节点共存
     const stroke = {
       spaceId: 'root', tool: 'highlighter', color: '#E8B86D', width: 5, opacity: 0.5,
       pts: Array.from({ length: 24 }, (_, i) => [40 + i * 15, -60 + Math.sin(i / 2) * 2]),
@@ -1373,17 +1396,7 @@ export class Workspace {
     }
     this.recomputeDrawingBounds(stroke)
     this.drawings.push(Object.assign({ id: uid('d'), createdAt: Date.now(), dash: 'solid', smooth: 0.8 }, stroke))
-    const star = {
-      spaceId: 'sp_create', tool: 'star', color: '#C99C8C', width: 2, opacity: 0.9,
-      x1: 210, y1: 330, x2: 268, y2: 388, pts: [], z: 8
-    }
-    this.recomputeDrawingBounds(star)
-    this.drawings.push(Object.assign({ id: uid('d'), createdAt: Date.now(), dash: 'dashed', smooth: 0.5 }, star))
 
-    // 修复 c1 的坐标（父节点在 sp_create）
-    const c1 = this.nodeById('c1')
-    if (c1) { c1.x = 30; c1.y = 0 }
-    const c2 = this.nodeById('c2'); if (c2) c2.parentId = 'c1'
     this.rebuildIndex()
     this.saveNow()
   }

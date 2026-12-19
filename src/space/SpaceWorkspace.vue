@@ -8,6 +8,7 @@ import SpaceCanvas from './components/SpaceCanvas.vue'
 import BookshelfFull from '../components/template/BookshelfFull.vue'
 import MediaFull from '../components/template/MediaFull.vue'
 import TravelFull from '../components/template/TravelFull.vue'
+import MapWall from '../views/MapWall.vue'
 import SpaceToolRail from './components/SpaceToolRail.vue'
 import SpaceInspector from './components/SpaceInspector.vue'
 import SpaceMinimap from './components/SpaceMinimap.vue'
@@ -167,6 +168,9 @@ function onWorkspaceChange(reason) {
     spaceCount = Object.keys(ws.spaces).length
   } else if (reason === 'group:create') {
     appStore.bumpMilestone('groupCreate')
+  } else if (reason === 'node:add') {
+    // 画布节点累计计数 → 成就「开板 / 灵感墙」（种子与模板静默节点走 silent，不会触发）
+    appStore.bumpMilestone('canvasNode')
   } else if (reason === 'node:move-space') {
     appStore.bumpMilestone('crossSpaceMove')
   }
@@ -298,7 +302,7 @@ const dedicatedMode = computed(() => {
   ui.tick
   const sp = ws.spaces[ws.currentId]
   const m = sp && sp.viewMode
-  return (m === 'bookshelf' || m === 'media' || m === 'travel') ? m : 'canvas'
+  return (m === 'bookshelf' || m === 'media' || m === 'travel' || m === 'mapwall') ? m : 'canvas'
 })
 
 // ---------- 竖屏：默认「无限画布」视图，可一键切到列表 ----------
@@ -782,7 +786,7 @@ function tidyCurrentSpace() {
   if (!n) toast(hasTree ? '当前布局已整理（脑图子树保持拓扑）' : '当前布局已整理，无需调整')
 }
 // 竖屏：卡片按两列瀑布流排布（每列固定宽，卡片在列内居中，按高度贪心填最短列）
-function arrangeTwoColumns(spaceId) {
+function arrangeTwoColumns(spaceId, opts = {}) {
   const raw = ws.nodes.filter((n) =>
     n.spaceId === spaceId && CARD_LIKE_KINDS.includes(n.kind) &&
     !n.parentId && !(n.childrenIds || []).length && !n.groupId)
@@ -832,7 +836,7 @@ function arrangeTwoColumns(spaceId) {
   ws.rebuildIndex()
   ws.touch('layout:portrait-2col')
   ui.tick++
-  if (canvasRef.value) { canvasRef.value.invalidate(); canvasRef.value.fitView() }
+  if (canvasRef.value) { canvasRef.value.invalidate(); if (opts.fit !== false) canvasRef.value.fitView('portrait') }
   return cards.length
 }
 
@@ -866,9 +870,9 @@ function snapshotPortrait(spaceId) {
   if (cards.length < 2) return
   portraitSnapshot.set(spaceId, cards.map((c) => ({ id: c.id, x: c.x, y: c.y, w: c.w, h: c.h })))
 }
-function restorePortrait(spaceId) {
+function restorePortrait(spaceId, opts = {}) {
   const snap = portraitSnapshot.get(spaceId)
-  if (!snap) return
+  if (!snap) return false
   const map = new Map(snap.map((s) => [s.id, s]))
   ws.nodes.forEach((n) => {
     const s = map.get(n.id)
@@ -878,7 +882,27 @@ function restorePortrait(spaceId) {
   ws.rebuildIndex()
   ws.touch('layout:portrait-restore')
   ui.tick++
-  if (canvasRef.value) { canvasRef.value.invalidate(); canvasRef.value.fitView() }
+  if (canvasRef.value) { canvasRef.value.invalidate(); if (opts.fit !== false) canvasRef.value.fitView('landscape') }
+  return true
+}
+
+// v3.1.1：适应竖屏 = 快照 + 两列排布 + 竖屏安全区适应；适应横屏 = 还原横屏布局 + 横屏适应
+function fitPortrait() {
+  if (!canvasRef.value) return
+  const id = ws.currentId
+  if (!portraitSnapshot.has(id)) snapshotPortrait(id)
+  portraitArranged.add(id)
+  const n = arrangeTwoColumns(id, { fit: false })
+  canvasRef.value.fitView('portrait')
+  toast(n > 0 ? `已按竖屏两列排布并适应 ${n} 张卡片（Ctrl+Z 可撤销）` : '已适应竖屏内容')
+}
+function fitLandscape() {
+  if (!canvasRef.value) return
+  const id = ws.currentId
+  const restored = restorePortrait(id, { fit: false })
+  if (restored) portraitArranged.delete(id)
+  canvasRef.value.fitView('landscape')
+  toast(restored ? '已还原横屏布局并适应内容' : '已适应横屏内容')
 }
 
 // 每个空间本次会话只在进入竖屏时自动整理一次
@@ -1373,12 +1397,13 @@ const shortHelp = [
   ['Tab', '创建子节点'], ['Enter', '创建同级节点'], ['双击节点', 'Markdown 编辑'],
   ['Delete', '删除节点（含子树）'], ['G', '组合选中节点'], ['Backspace', '返回上一级空间'],
   ['Esc', '返回根空间 / 清除选择'], ['1-5', '笔刷工具'], ['6-0', '直线/矩形/圆/柳叶刀/橡皮'],
-  ['U', '抬笔成型开关'], ['M', '绘画合并模式'], ['Ctrl + Z', '撤销'], ['Ctrl + Shift + Z', '前进']
+  ['U', '抬笔成型开关'], ['M', '绘画合并模式'], ['Ctrl + Z', '撤销'], ['Ctrl + Shift + Z', '前进'],
+  ['Ctrl / Cmd + K', '全局搜索'], ['竖屏单指拖拽', '平移画布'], ['竖屏双指捏合', '缩放视图'], ['竖屏长按空白', '新建便签 / 粘贴 / 整理']
 ]
 </script>
 
 <template>
-  <div ref="stageEl" class="space-app" :class="{ 'is-lite': ui.lite, 'insp-open': ui.inspector, 'is-gesturing': gesturing }"
+  <div ref="stageEl" class="space-app" :class="{ 'is-lite': ui.lite, 'insp-open': ui.inspector, 'is-gesturing': gesturing, 'is-dedicated': dedicatedMode !== 'canvas' }"
     @dragenter.prevent="onDragEnter" @dragover.prevent @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
 
     <!-- 画布舞台：普通空间；竖屏默认走「列表视图」，可一键切回画布 -->
@@ -1420,6 +1445,7 @@ const shortHelp = [
       <BookshelfFull v-if="dedicatedMode === 'bookshelf'" />
       <MediaFull v-else-if="dedicatedMode === 'media'" />
       <TravelFull v-else-if="dedicatedMode === 'travel'" />
+      <MapWall v-else-if="dedicatedMode === 'mapwall'" embedded />
     </div>
 
     <!-- AI 助手：右侧可折叠浮层 -->
@@ -1531,14 +1557,14 @@ const shortHelp = [
 
     <!-- 竖屏画布工具浮层（替代顶栏中的横向工具条，避免溢出） -->
     <div v-if="isNarrow && !treeMode && mobileTools && dedicatedMode === 'canvas'" class="mobile-tools">
-      <SpaceToolRail :ui="ui" :current-id="ws.currentId" @tool="pickTool" @new-note="newNote" @open-layout="openLayoutPanel"
+      <SpaceToolRail floating :ui="ui" :current-id="ws.currentId" @tool="pickTool" @new-note="newNote" @open-layout="openLayoutPanel"
         @tidy="tidyCurrentSpace" @media="importFolder" @ai="toggleAiPanel" />
     </div>
 
     <!-- 属性面板：可收起为右侧窄条，开合状态会记住（列表视图下隐藏） -->
     <SpaceInspector v-if="ui.inspector && dedicatedMode === 'canvas' && !treeMode" ref="inspectorRef" :ws="ws" :ui="ui" @edit="editNode" @layout="applyLayout"
       @delete-selected="deleteSelected" @group="groupSelected" @duplicate="duplicateSelected"
-      @fit="canvasRef && canvasRef.fitView()" @reset="canvasRef && canvasRef.resetView()"
+      @fit-portrait="fitPortrait" @fit-landscape="fitLandscape" @reset="canvasRef && canvasRef.resetView()"
       @import-folder="importFolder" @import-files="importFiles" @import-files-bg="onBackgroundFile"
       @new-space="openNewSpace()" @enter-space="enterSpace" @stress="stressTest" @toast="toast" />
     <button v-if="!ui.inspector && dedicatedMode === 'canvas' && !treeMode" class="insp-rail" title="展开属性面板" @click="setInspector(true)">
@@ -1551,35 +1577,38 @@ const shortHelp = [
       <button class="zoom-value" title="重置为 100%" @click="canvasRef && canvasRef.resetView()">{{ Math.round(ws.space.camera.s * 100) }}%</button>
       <button class="zoom-btn" title="放大" @click="canvasRef && canvasRef.zoomBy(1.2)"><Icon name="plus" :size="14" /></button>
       <span class="zoom-sep"></span>
-      <button class="zoom-btn wide" title="适应全部内容" @click="canvasRef && canvasRef.fitView()"><Icon name="frame" :size="14" /></button>
+      <button class="zoom-btn wide" title="适应竖屏（两列排布并完整显示）" aria-label="适应竖屏" @click="fitPortrait"><Icon name="portrait" :size="14" /></button>
+      <button class="zoom-btn wide" title="适应横屏（还原横屏布局并完整显示）" aria-label="适应横屏" @click="fitLandscape"><Icon name="landscape" :size="14" /></button>
     </div>
 
-    <!-- 竖屏：右下竖向浮层，缩放与新增合并为同一组 -->
-    <div v-if="isNarrow && dedicatedMode === 'canvas' && !treeMode" class="canvas-fab-stack">
-      <div class="zoom-pill">
-        <button class="zoom-btn" title="缩小" @click="canvasRef && canvasRef.zoomBy(1 / 1.2)"><Icon name="minus" :size="14" /></button>
-        <button class="zoom-value" title="重置为 100%" @click="canvasRef && canvasRef.resetView()">{{ Math.round(ws.space.camera.s * 100) }}%</button>
-        <button class="zoom-btn" title="放大" @click="canvasRef && canvasRef.zoomBy(1.2)"><Icon name="plus" :size="14" /></button>
-        <span class="zoom-sep"></span>
-        <button class="zoom-btn wide" title="适应全部内容" @click="canvasRef && canvasRef.fitView()"><Icon name="frame" :size="14" /></button>
+    <!-- 竖屏：右侧统一浮层（工具条 + 缩放 + 新增合并为一列，统一贴右贴底，避免各机型重叠） -->
+    <div v-if="isNarrow && dedicatedMode === 'canvas' && !treeMode" class="canvas-right-stack">
+      <!-- 工具条：选中 / 画笔 / 更多 -->
+      <div class="mobile-dock-tools" role="toolbar" aria-label="画布工具">
+        <button class="mdt-btn" :class="{ on: ui.tool === 'select' }" title="选择" @click="pickTool('select')">
+          <Icon name="select" :size="20" /><span>选中</span>
+        </button>
+        <button class="mdt-btn" :class="{ on: ui.tool === 'ballpoint' }" title="画笔" @click="pickTool('ballpoint')">
+          <Icon name="pen" :size="20" /><span>画笔</span>
+        </button>
+        <button class="mdt-btn" :class="{ on: mobileTools }" title="更多工具" @click="mobileTools = !mobileTools">
+          <Icon name="more" :size="20" /><span>更多</span>
+        </button>
       </div>
-      <button class="canvas-fab-add" title="新建" aria-label="新建" @click="quickAddCanvas">
-        <Icon name="plus" :size="24" />
-      </button>
-    </div>
-
-    <!-- 竖屏：底部浮动工具条（画布页唯一 dock） -->
-    <div v-if="isNarrow && dedicatedMode === 'canvas' && !treeMode" class="mobile-dock-tools" role="toolbar" aria-label="画布工具">
-      <button class="mdt-btn" :class="{ on: ui.tool === 'select' }" title="选择" @click="pickTool('select')">
-        <Icon name="select" :size="20" /><span>选中</span>
-      </button>
-      <button class="mdt-btn" :class="{ on: ui.tool === 'ballpoint' }" title="画笔" @click="pickTool('ballpoint')">
-        <Icon name="pen" :size="20" /><span>画笔</span>
-      </button>
-      <button class="mdt-btn" :class="{ on: mobileTools }" title="更多工具" @click="mobileTools = !mobileTools">
-        <Icon name="more" :size="20" /><span>更多</span>
-      </button>
-      <span class="mdt-sep"></span>
+      <!-- 缩放 + 新增 -->
+      <div class="canvas-fab-stack">
+        <div class="zoom-pill">
+          <button class="zoom-btn" title="缩小" @click="canvasRef && canvasRef.zoomBy(1 / 1.2)"><Icon name="minus" :size="14" /></button>
+          <button class="zoom-value" title="重置为 100%" @click="canvasRef && canvasRef.resetView()">{{ Math.round(ws.space.camera.s * 100) }}%</button>
+          <button class="zoom-btn" title="放大" @click="canvasRef && canvasRef.zoomBy(1.2)"><Icon name="plus" :size="14" /></button>
+          <span class="zoom-sep"></span>
+          <button class="zoom-btn wide" title="适应竖屏（两列排布并完整显示）" aria-label="适应竖屏" @click="fitPortrait"><Icon name="portrait" :size="14" /></button>
+          <button class="zoom-btn wide" title="适应横屏（还原横屏布局并完整显示）" aria-label="适应横屏" @click="fitLandscape"><Icon name="landscape" :size="14" /></button>
+        </div>
+        <button class="canvas-fab-add" title="新建" aria-label="新建" @click="quickAddCanvas">
+          <Icon name="plus" :size="24" />
+        </button>
+      </div>
     </div>
 
     <!-- 新手手势提示：首次进入画布出现一次 -->
@@ -1685,7 +1714,7 @@ const shortHelp = [
             <span class="help-key">{{ item[0] }}</span><span class="help-desc">{{ item[1] }}</span>
           </div>
         </div>
-        <p class="help-note">空白拖动平移 · 空白处滚轮缩放 · 单击选中卡片 · 拖到卡片中心 0.6 秒自动堆叠 · 堆叠组上滚轮翻页 · 双击卡片放大查看/编辑（卡片设置在右侧属性面板）· 右键元素调整图层</p>
+        <p class="help-note">空白拖动平移 · 空白处滚轮缩放 · 单击选中卡片 · 拖到卡片中心 0.6 秒自动堆叠 · 堆叠组上滚轮翻页 · 双击卡片放大查看/编辑（卡片设置在右侧属性面板）· 右键元素调整图层 · 竖屏顶部悬浮胶囊可展开选择 / 画笔 / 形状 / 更多工具</p>
         <p class="help-note">堆叠规则：只有内容卡片能互相堆叠并统一为组顶尺寸，打散/移出会恢复原尺寸；空间卡是容器，彼此不堆叠，把卡片拖到空间卡上等于移入该空间。拖动时需停在目标卡片中心区域约 0.6 秒才会成堆，边缘掠过不会触发。</p>
       </div>
     </div>
@@ -1753,8 +1782,8 @@ const shortHelp = [
   --sp-card: #FFFFFF;
   --sp-ink: #2C2C2C;
   --sp-ink-1: #4A4742;
-  --sp-ink-2: #6E6A64;
-  --sp-ink-3: #9A968E;
+  --sp-ink-2: #5E5A54;
+  --sp-ink-3: #7E7A73;
   --sp-line: rgba(44,44,44,0.10);
   --sp-fill: #F3F1EB;
   --sp-fill-2: #EAE7DF;
@@ -1779,20 +1808,21 @@ const shortHelp = [
   --sp-track: rgba(255,255,255,.16);
 }
 @keyframes appIn { from { opacity: 0; transform: scale(0.994) } to { opacity: 1; transform: none } }
-/* 有自定义壁纸：工作区容器透明，让固定壁纸与遮罩透出 */
-:global([data-has-wallpaper='1'] .space-app) { background: transparent; }
+/* 无限画布：仅在壁纸「应用到画布」时透明透出壁纸；旅行/地图墙/媒体库等专用视图始终保留页面壁纸 */
+:global([data-wallpaper-canvas='1'] .space-app),
+:global([data-has-wallpaper='1'] .space-app.is-dedicated) { background: transparent; }
 .canvas-region { position: absolute; inset: 0; }
 /* v3.1.2 模板专用整页视图：占满舞台，顶栏之下 */
 .dedicated-region { position: absolute; inset: 0; top: 54px; overflow: auto; box-sizing: border-box; background: var(--eo-bg); }
 
-/* 竖屏画布工具浮层：顶栏下方一行，不参与顶栏布局，避免横向溢出 */
+/* 竖屏画布工具浮层：顶栏下方居中单层胶囊（外层只负责居中定位，不再画第二层底色/边框） */
 .mobile-tools {
   position: absolute; left: 8px; right: 8px; top: 56px; z-index: 32;
-  display: flex; align-items: center; justify-content: flex-start;
-  padding: 4px 5px; border-radius: 14px;
-  background: var(--sp-card); border: 1px solid var(--sp-line);
-  box-shadow: 0 20px 44px -26px rgba(0, 0, 0, .38);
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; border: none; border-radius: 0; background: transparent; box-shadow: none;
+  pointer-events: none;
 }
+.mobile-tools :deep(.tool-rail) { pointer-events: auto; max-width: 100%; }
 @media (max-width: 520px) {
   .mobile-tools { top: 52px; }
 }
@@ -1909,10 +1939,13 @@ const shortHelp = [
 .zoom-value:hover { transform: translateY(var(--eo-lift, -3px)); box-shadow: var(--eo-shadow-lift, 0 8px 24px rgba(0,0,0,.08)); }
 .zoom-sep { width: 1px; height: 16px; background: var(--sp-line); margin: 0 3px; }
 
-/* 竖屏：右下缩放 + 新增合并浮层 */
-.canvas-fab-stack {
-  position: absolute; right: 12px; bottom: 76px; z-index: 22;
+/* 竖屏：右侧统一浮层（工具条 + 缩放 + 新增），统一贴右贴底并避让底部 Dock 与安全区 */
+.canvas-right-stack {
+  position: absolute; right: 10px; bottom: calc(env(safe-area-inset-bottom, 0px) + 88px); z-index: 26;
   display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.canvas-fab-stack {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
 }
 .canvas-fab-stack .zoom-pill {
   position: static; left: auto; right: auto; bottom: auto;
@@ -1928,9 +1961,8 @@ const shortHelp = [
 }
 .canvas-fab-add:active { transform: scale(.92); }
 
-/* 竖屏：右侧浮动工具条（画布页唯一 dock，与安卓端对齐；底部让位缩放浮层防重叠） */
+/* 竖屏：右侧浮动工具条（作为 .canvas-right-stack 的第一个块，和缩放列垂直对齐） */
 .mobile-dock-tools {
-  position: absolute; right: 10px; bottom: max(262px, 42%); z-index: 26;
   display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px;
   background: var(--sp-card); border: 1px solid var(--sp-line); border-radius: 999px;
   box-shadow: 0 18px 44px -26px rgba(0,0,0,.4), 0 2px 8px rgba(0,0,0,.04);
@@ -1965,13 +1997,12 @@ const shortHelp = [
 .gh-foot { margin-top: 12px; font-size: 10.5px; color: var(--sp-ink-3); text-align: center; }
 
 /* 沉浸模式：平移 / 绘制手势时淡出顶栏与浮层 */
-.topbar, .mobile-tools, .mobile-dock-tools, .canvas-fab-stack {
+.topbar, .mobile-tools, .mobile-dock-tools, .canvas-fab-stack, .canvas-right-stack {
   transition: opacity .35s ease, transform .35s ease;
 }
 .space-app.is-gesturing .topbar { opacity: 0; pointer-events: none; transform: translateY(-8px); }
-.space-app.is-gesturing .mobile-tools,
-.space-app.is-gesturing .mobile-dock-tools { opacity: 0; pointer-events: none; transform: translateY(10px); }
-.space-app.is-gesturing .canvas-fab-stack { opacity: 0; pointer-events: none; transform: translateY(10px); }
+.space-app.is-gesturing .mobile-tools { opacity: 0; pointer-events: none; transform: translateY(10px); }
+.space-app.is-gesturing .canvas-right-stack { opacity: 0; pointer-events: none; transform: translateY(10px); }
 /* 多选操作条：底部居中，避开左下缩放与右下小地图 */
 .selbar {
   position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); z-index: 24;
@@ -2132,10 +2163,11 @@ const shortHelp = [
   .more-pop { right: -6px; width: 168px; max-height: calc(100vh - 70px); overflow-y: auto; }
   /* 竖屏工具条更紧凑 */
   .mdt-btn { min-width: 44px; height: 40px; font-size: 9px; }
-  .mobile-dock-tools { padding: 4px 4px; bottom: max(220px, 38%); }
-  .canvas-fab-stack { bottom: calc(env(safe-area-inset-bottom, 0px) + 88px); gap: 8px; }
+  .mobile-dock-tools { padding: 4px 4px; }
+  .canvas-fab-stack { gap: 8px; }
   .canvas-fab-add { width: 44px; height: 44px; }
-  .mobile-tools { top: 50px; padding: 3px 4px; }
+  .canvas-right-stack { right: 10px; bottom: calc(env(safe-area-inset-bottom, 0px) + 84px); gap: 8px; }
+  .mobile-tools { top: 50px; }
 }
 @media (max-width: 520px) {
   /* 只显示当前空间名，隐藏面包屑层级与分隔符 */
@@ -2149,6 +2181,7 @@ const shortHelp = [
   .mobile-tools { top: 48px; }
   .mdt-btn { min-width: 40px; height: 36px; font-size: 8.5px; }
   .canvas-fab-add { width: 40px; height: 40px; }
+  .canvas-right-stack { bottom: calc(env(safe-area-inset-bottom, 0px) + 80px); gap: 6px; }
 }
 @media (max-height: 640px) {
   .minimap-slot { display: none; }

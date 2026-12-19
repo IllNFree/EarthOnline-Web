@@ -4,7 +4,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   TILE_SIZE, clampZoom, lngToWorldX, latToWorldY, worldXToLng, worldYToLat,
-  fitZoom, createTileLoader, createPointIndex
+  fitZoom, createTileLoader, createPointIndex, onBasemapChange
 } from '../lib/tileMap.js'
 
 const props = defineProps({
@@ -258,6 +258,8 @@ function kick() { dirty = true; if (visible && !raf) raf = requestAnimationFrame
 
 // 瓦片到货 → 重绘
 loader.onUpdate(() => { if (visible) kick() })
+// 底图切换：清空内存瓦片缓存并重绘（卡片地图跟随足迹页选择的底图）
+const offBasemap = onBasemapChange(() => { loader.clear(); kick() })
 
 // ---- 滚轮缩放（仅地图模式）：不冒泡到画布，避免缩放整张画布 ----
 function onWheelZoom(e) {
@@ -352,6 +354,7 @@ onUnmounted(() => {
   if (raf) cancelAnimationFrame(raf)
   if (ro) ro.disconnect()
   if (io) io.disconnect()
+  offBasemap()
   loader.clear()
 })
 

@@ -2,12 +2,14 @@
 import {
   uid, todayStr, clampProgress, parseTagsInput, pushActivity, TASK_CATEGORY, TASK_STATUS, TASK_KIND,
   TRASH_TTL_DAYS, TRASH_KINDS, LEDGER_EXPENSE_PRESET, LEDGER_INCOME_PRESET,
+  LEDGER_DEFAULT_BOOK_ID, LEDGER_DEFAULT_BOOK, LEDGER_BOOK_COLORS,
   SOFT_KIND_MAP, SOFT_KINDS, isDeleted, purgeExpiredSoftDeleted,
   CANVAS_PANELS, CANVAS_PANEL_KINDS, STACK_PANEL_KINDS, ARCMIND_HOME,
   STACK_DX, STACK_DY
 } from './model.js'
 import { syncAchievements } from './achievements.js'
 import { extractBiLinks } from './bilink.js'
+import { applyLibraryPatch, libraryDefaults, syncLibraryTags, isSysTag } from './library.js'
 
 export function nowIso() { return new Date().toISOString() }
 // 画布内容原点：左侧不再预留悬浮工具栏宽度（工具栏已移至底部居中胶囊 Dock）
@@ -18,6 +20,52 @@ const snap = (v) => Math.round(v / 4) * 4
 export const STACK_FRAME = { x: 40, y: 712, w: 520, h: 200 }
 export function trashKindLabel(kind) {
   return ({ task: '任务', item: '物品', collection: '收藏', memo: '笔记', location: '足迹', photo: '相册' })[kind] || kind
+}
+
+// v3.1.1：拖动排序 —— 为新增项分配末尾 order；重排只改目标子集并复用原有 order 槽位
+// v3.1.2：物品/收藏资产字段规范化
+function assetPrice(v) {
+  if (v === '' || v === null || v === undefined) return null
+  const n = Number(v)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+function assetDate(v) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : ''
+}
+function assetUrl(v) {
+  const s = String(v || '').trim()
+  return /^https?:\/\//i.test(s) ? s.slice(0, 2000) : ''
+}
+function nextOrder(list) {
+  return (list || []).reduce((m, x) => {
+    const n = Number(x && x.order)
+    return Number.isFinite(n) ? Math.max(m, n) : m
+  }, -1) + 1
+}
+export function reorderEntities(state, kind, orderedIds) {
+  const key = ({ task: 'tasks', memo: 'memos', item: 'items', collection: 'collections', photo: 'photos' })[kind] || kind
+  const list = state[key]
+  if (!Array.isArray(list) || !Array.isArray(orderedIds) || orderedIds.length < 2) return false
+  const idSet = new Set(orderedIds)
+  const subset = list.filter((x) => idSet.has(x.id))
+  if (subset.length < 2) return false
+  const slots = subset.map((x) => Number.isFinite(Number(x.order)) ? Number(x.order) : 0).sort((a, b) => a - b)
+  const byId = new Map(list.map((x) => [x.id, x]))
+  orderedIds.forEach((id, i) => {
+    const it = byId.get(id)
+    if (it) it.order = slots[i] !== undefined ? slots[i] : i
+  })
+  return true
+}
+export function reorderCategories(state, which, orderedNames) {
+  const key = which === 'item' ? 'itemCategories' : 'collectionCategories'
+  const list = state[key]
+  if (!Array.isArray(list) || !Array.isArray(orderedNames)) return false
+  const map = new Map(list.map((c) => [c.name, c]))
+  const next = orderedNames.map((n) => map.get(n)).filter(Boolean)
+  if (next.length !== list.length) return false
+  state[key] = next
+  return true
 }
 
 export function addTask(state, data) {
@@ -40,7 +88,8 @@ export function addTask(state, data) {
     doneAt: status === 'done' ? new Date().toISOString() : null,
     tags: parseTagsInput(data.tags),
     cover: String(data.cover || ''),
-    linkUrl: String(data.linkUrl || '')
+    linkUrl: String(data.linkUrl || ''),
+    order: nextOrder(state.tasks)
   }
   state.tasks.push(task)
   pushActivity(state, 'flag', '新建任务「' + title + '」')
@@ -99,7 +148,8 @@ export function addMemo(state, data) {
     linkUrl: String(data.linkUrl || ''),
     // v3.1.0：日历快速新建可挂到指定日期（默认创建日）
     date: /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? data.date : todayStr(),
-    createdAt: todayStr(), updatedAt: todayStr()
+    createdAt: todayStr(), updatedAt: todayStr(),
+    order: nextOrder(state.memos)
   }
   state.memos.push(memo)
   syncInlineBiLinks(state, 'memo', memo.id, memo.markdown)
@@ -139,7 +189,13 @@ export function addItem(state, data) {
     description: String(data.description || ''),
     cover: String(data.cover || ''),
     tags: parseTagsInput(data.tags),
-    createdAt: todayStr()
+    price: assetPrice(data.price),
+    purchaseDate: assetDate(data.purchaseDate),
+    retired: !!data.retired,
+    retiredDate: data.retired ? (assetDate(data.retiredDate) || todayStr()) : '',
+    sourceUrl: assetUrl(data.sourceUrl),
+    createdAt: todayStr(),
+    order: nextOrder(state.items)
   }
   state.items.push(item)
   pushActivity(state, 'backpack', '收入物品「' + name + '」')
@@ -148,7 +204,7 @@ export function addItem(state, data) {
 }
 export function updateItem(state, id, patch) {
   const it = state.items.find((x) => x.id === id)
-  if (!it) return null
+  if (!it) return { ok: false, error: '物品不存在', data: null }
   if (patch.name !== undefined) it.name = String(patch.name)
   if (patch.type !== undefined) it.type = patch.type
   if (patch.category !== undefined) it.category = String(patch.category)
@@ -156,7 +212,18 @@ export function updateItem(state, id, patch) {
   if (patch.description !== undefined) it.description = String(patch.description)
   if (patch.cover !== undefined) it.cover = String(patch.cover)
   if (patch.tags !== undefined) it.tags = parseTagsInput(patch.tags)
-  return it
+  if (patch.price !== undefined) it.price = assetPrice(patch.price)
+  if (patch.sourceUrl !== undefined) it.sourceUrl = assetUrl(patch.sourceUrl)
+  if (patch.purchaseDate !== undefined) it.purchaseDate = assetDate(patch.purchaseDate)
+  if (patch.retired !== undefined) {
+    const next = !!patch.retired
+    if (next && !it.retired) it.retiredDate = assetDate(patch.retiredDate) || todayStr()
+    if (!next) it.retiredDate = ''
+    it.retired = next
+  }
+  if (patch.retiredDate !== undefined) it.retiredDate = assetDate(patch.retiredDate)
+  if (patch.retired && !it.retiredDate) it.retiredDate = todayStr()
+  return { ok: true, error: '', data: it }
 }
 export function deleteItem(state, id) {
   const it = state.items.find((x) => x.id === id)
@@ -177,8 +244,17 @@ export function addCollection(state, data) {
       ? { name: String(data.fileMeta.name || ''), mime: String(data.fileMeta.mime || ''), size: Number(data.fileMeta.size) || 0, dataUrl: String(data.fileMeta.dataUrl || '') }
       : null,
     tags: parseTagsInput(data.tags),
-    createdAt: todayStr()
+    price: assetPrice(data.price),
+    purchaseDate: assetDate(data.purchaseDate),
+    retired: !!data.retired,
+    retiredDate: data.retired ? (assetDate(data.retiredDate) || todayStr()) : '',
+    sourceUrl: assetUrl(data.sourceUrl),
+    ...libraryDefaults(data),
+    createdAt: todayStr(),
+    order: nextOrder(state.collections)
   }
+  applyLibraryPatch(col, data)
+  syncLibraryTags(col)
   state.collections.push(col)
   pushActivity(state, 'star', '新增收藏「' + title + '」')
   syncAchievements(state)
@@ -186,7 +262,7 @@ export function addCollection(state, data) {
 }
 export function updateCollection(state, id, patch) {
   const c = state.collections.find((x) => x.id === id)
-  if (!c) return null
+  if (!c) return { ok: false, error: '收藏不存在', data: null }
   if (patch.title !== undefined) c.title = String(patch.title)
   if (patch.content !== undefined) c.content = String(patch.content)
   if (patch.category !== undefined) c.category = String(patch.category)
@@ -198,7 +274,20 @@ export function updateCollection(state, id, patch) {
       : null
   }
   if (patch.tags !== undefined) c.tags = parseTagsInput(patch.tags)
-  return c
+  if (patch.price !== undefined) c.price = assetPrice(patch.price)
+  if (patch.purchaseDate !== undefined) c.purchaseDate = assetDate(patch.purchaseDate)
+  if (patch.retired !== undefined) {
+    const next = !!patch.retired
+    if (next && !c.retired) c.retiredDate = assetDate(patch.retiredDate) || todayStr()
+    if (!next) c.retiredDate = ''
+    c.retired = next
+  }
+  if (patch.retiredDate !== undefined) c.retiredDate = assetDate(patch.retiredDate)
+  if (patch.retired && !c.retiredDate) c.retiredDate = todayStr()
+  if (patch.sourceUrl !== undefined) c.sourceUrl = assetUrl(patch.sourceUrl)
+  // v3.2.0 书库/媒体库结构化字段（状态/进度/评分/作者/年份/类型/页码/集数/片单…）并同步 tags
+  applyLibraryPatch(c, patch)
+  return { ok: true, error: '', data: c }
 }
 export function deleteCollection(state, id) {
   const c = state.collections.find((x) => x.id === id)
@@ -215,7 +304,13 @@ export function addLocation(state, data) {
     id: uid('loc'), name, lat, lng,
     date: /^\d{4}-\d{2}-\d{2}$/.test(data.date) ? data.date : todayStr(),
     note: String(data.note || ''),
-    tags: parseTagsInput(data.tags)
+    tags: parseTagsInput(data.tags),
+    photo: String(data.photo || ''),
+    photoSource: String(data.photoSource || ''),
+    city: String(data.city || '').slice(0, 60),
+    province: String(data.province || '').slice(0, 60),
+    country: String(data.country || '').slice(0, 60),
+    favorite: !!data.favorite
   }
   state.locations.push(entry)
   pushActivity(state, 'map-pin', '标记足迹「' + name + '」')
@@ -311,8 +406,15 @@ export function addPhoto(state, data) {
     id: uid('photo'), name: name || '照片',
     category: String(data.category || ''),
     dataUrl: String(data.dataUrl),
+    thumb: String(data.thumb || ''),
+    width: Number(data.width) || 0,
+    height: Number(data.height) || 0,
+    favorite: !!data.favorite,
+    album: String(data.album || '').slice(0, 60),
+    note: String(data.note || '').slice(0, 500),
     tags: parseTagsInput(data.tags),
-    createdAt: todayStr()
+    createdAt: todayStr(),
+    order: nextOrder(state.photos)
   }
   state.photos.push(photo)
   pushActivity(state, 'image', '存入相册「' + photo.name + '」')
@@ -330,6 +432,12 @@ export function updatePhoto(state, id, patch) {
   if (patch.name !== undefined) p.name = String(patch.name || '').trim() || '照片'
   if (patch.tags !== undefined) p.tags = parseTagsInput(patch.tags)
   if (patch.dataUrl !== undefined && patch.dataUrl) p.dataUrl = String(patch.dataUrl)
+  if (patch.thumb !== undefined) p.thumb = String(patch.thumb || '')
+  if (patch.width !== undefined) p.width = Number(patch.width) || 0
+  if (patch.height !== undefined) p.height = Number(patch.height) || 0
+  if (patch.favorite !== undefined) p.favorite = !!patch.favorite
+  if (patch.album !== undefined) p.album = String(patch.album || '').slice(0, 60)
+  if (patch.note !== undefined) p.note = String(patch.note || '').slice(0, 500)
   if (patch.category !== undefined) p.category = String(patch.category || '')
   syncAchievements(state)
   return { ok: true, error: '', photo: p }
@@ -433,6 +541,7 @@ export function setAppearance(state, patch) {
   if (patch && patch.wallAlpha !== undefined) { const v = cl(patch.wallAlpha); if (v !== null) state.wallAlpha = v }
   if (patch && patch.wallBlur !== undefined) { const v = cln(patch.wallBlur); if (v !== null) state.wallBlur = v }
   if (patch && patch.cardAlpha !== undefined) { const v = cl(patch.cardAlpha); if (v !== null) state.cardAlpha = v }
+  if (patch && patch.wallpaperOnCanvas !== undefined) state.wallpaperOnCanvas = !!patch.wallpaperOnCanvas
 }
 export function setBirthDate(state, d) {
   state.birthDate = d || ''
@@ -447,7 +556,193 @@ export function removeCategory(state, which, name) {
   state[key] = state[key].filter((c) => c.name !== name)
 }
 
+// ---------- v3.2.11 自定义分类：相册 / 媒体库自定义分类 / 音乐分类（重命名与删除级联到条目） ----------
+function userCategoryKey(kind) {
+  return ({ album: 'photoAlbums', media: 'mediaCategories', music: 'musicCategories', backpack: 'backpackTags', note: 'noteTags', task: 'taskTags' })[kind] || ''
+}
+function cleanUserCat(v) { return String(v || '').trim().slice(0, 30) }
+// 标签类（背包 / 笔记）：把数组里的 from 换成 to（to 为空即删除），顺带去重
+function rewriteTagList(list, from, to) {
+  if (!Array.isArray(list)) return list
+  let hit = false
+  const out = []
+  const seen = new Set()
+  for (const raw of list) {
+    const t = String(raw)
+    let v = t
+    if (t === from) { hit = true; v = to || '' }
+    if (!v || seen.has(v)) continue
+    seen.add(v)
+    out.push(v)
+  }
+  return hit ? out : list
+}
+function userTagInUse(state, kind, name) {
+  const has = (arr) => Array.isArray(arr) && arr.some((t) => String(t) === name)
+  if (kind === 'backpack') return (state.items || []).some((x) => has(x.tags)) || (state.collections || []).some((x) => has(x.tags))
+  if (kind === 'note') return (state.memos || []).some((x) => has(x.tags))
+  if (kind === 'task') return (state.tasks || []).some((x) => has(x.tags))
+  return false
+}
+function cascadeUserCategory(state, kind, from, to) {
+  if (kind === 'album') {
+    ;(state.photos || []).forEach((p) => { if (String(p.album || '') === from) p.album = to })
+    return
+  }
+  if (kind === 'media') {
+    // 自定义分类存在条目的首个非系统标签（与 categoryOf 同一口径）
+    ;(state.collections || []).forEach((c) => {
+      const tags = Array.isArray(c.tags) ? c.tags : []
+      const hit = tags.find((t) => !isSysTag(t))
+      if (hit === undefined || String(hit) !== from) return
+      const idx = tags.indexOf(hit)
+      const next = tags.filter((_, i) => i !== idx)
+      if (to) next.push(to)
+      c.tags = next
+    })
+    return
+  }
+  if (kind === 'music') {
+    // 音乐分类存在 genres 数组
+    ;(state.collections || []).forEach((c) => {
+      if (!Array.isArray(c.genres) || !c.genres.includes(from)) return
+      const next = c.genres.filter((g) => g !== from)
+      if (to) next.push(to)
+      c.genres = next
+    })
+    return
+  }
+  if (kind === 'backpack') {
+    // 背包标签：同步物品与收藏上的 tags
+    ;(state.items || []).forEach((x) => { const next = rewriteTagList(x.tags, from, to); if (next !== x.tags) x.tags = next })
+    ;(state.collections || []).forEach((x) => { const next = rewriteTagList(x.tags, from, to); if (next !== x.tags) x.tags = next })
+    return
+  }
+  if (kind === 'note') {
+    // 笔记标签：同步 memos 上的 tags
+    ;(state.memos || []).forEach((x) => { const next = rewriteTagList(x.tags, from, to); if (next !== x.tags) x.tags = next })
+    return
+  }
+  if (kind === 'task') {
+    // 任务标签：同步 tasks 上的 tags
+    ;(state.tasks || []).forEach((x) => { const next = rewriteTagList(x.tags, from, to); if (next !== x.tags) x.tags = next })
+  }
+}
+export function addUserCategory(state, kind, name) {
+  const key = userCategoryKey(kind)
+  if (!key) return { ok: false, error: '未知分类类型' }
+  const n = cleanUserCat(name)
+  if (!n) return { ok: false, error: '分类名不能为空' }
+  if (!Array.isArray(state[key])) state[key] = []
+  if (state[key].includes(n)) return { ok: false, error: '分类已存在' }
+  state[key].push(n)
+  return { ok: true, error: '', name: n }
+}
+export function renameUserCategory(state, kind, oldName, newName) {
+  const key = userCategoryKey(kind)
+  if (!key) return { ok: false, error: '未知分类类型' }
+  const from = cleanUserCat(oldName)
+  const to = cleanUserCat(newName)
+  if (!from || !to) return { ok: false, error: '分类名不能为空' }
+  if (from === to) return { ok: true, error: '' }
+  if (!Array.isArray(state[key])) state[key] = []
+  if (state[key].includes(to)) return { ok: false, error: '分类已存在' }
+  const i = state[key].indexOf(from)
+  const tagKind = kind === 'backpack' || kind === 'note' || kind === 'task'
+  const inUse = tagKind && userTagInUse(state, kind, from)
+  if (i < 0 && !inUse) return { ok: false, error: '分类不存在' }
+  if (tagKind && userTagInUse(state, kind, to)) return { ok: false, error: '分类已存在' }
+  if (i >= 0) state[key][i] = to
+  else state[key].push(to)
+  cascadeUserCategory(state, kind, from, to)
+  return { ok: true, error: '' }
+}
+export function removeUserCategory(state, kind, name) {
+  const key = userCategoryKey(kind)
+  if (!key) return { ok: false, error: '未知分类类型' }
+  const from = cleanUserCat(name)
+  if (!from) return { ok: false, error: '分类名不能为空' }
+  if (!Array.isArray(state[key])) state[key] = []
+  const i = state[key].indexOf(from)
+  const inUse = (kind === 'backpack' || kind === 'note' || kind === 'task') && userTagInUse(state, kind, from)
+  if (i < 0 && !inUse) return { ok: false, error: '分类不存在' }
+  if (i >= 0) state[key].splice(i, 1)
+  cascadeUserCategory(state, kind, from, '')
+  return { ok: true, error: '' }
+}
+
 // ---------- 记账 ----------
+// v3.2.0 多账本：确保默认账本存在，currentBookId 始终指向有效账本
+export function ensureLedgerBooks(state) {
+  if (!state || !state.ledger) return false
+  let changed = false
+  if (!Array.isArray(state.ledger.books)) { state.ledger.books = []; changed = true }
+  if (!state.ledger.books.some((b) => b && b.id === LEDGER_DEFAULT_BOOK_ID)) {
+    state.ledger.books.unshift({ ...LEDGER_DEFAULT_BOOK })
+    changed = true
+  }
+  if (!state.ledger.books.some((b) => b && b.id === state.ledger.currentBookId)) {
+    state.ledger.currentBookId = state.ledger.books[0].id
+    changed = true
+  }
+  return changed
+}
+function resolveLedgerBookId(state, id) {
+  ensureLedgerBooks(state)
+  const books = state.ledger.books
+  if (id && books.some((b) => b.id === id)) return id
+  if (state.ledger.currentBookId && books.some((b) => b.id === state.ledger.currentBookId)) return state.ledger.currentBookId
+  return books[0] ? books[0].id : LEDGER_DEFAULT_BOOK_ID
+}
+export function addLedgerBook(state, data) {
+  if (!state || !state.ledger) return { ok: false, error: '账本数据不可用', book: null }
+  ensureLedgerBooks(state)
+  const name = String((data && data.name) || '').trim().slice(0, 30)
+  if (!name) return { ok: false, error: '账本名称不能为空', book: null }
+  if (state.ledger.books.some((b) => b.name === name)) return { ok: false, error: '账本已存在', book: null }
+  if (state.ledger.books.length >= 12) return { ok: false, error: '最多创建 12 个账本', book: null }
+  const idx = state.ledger.books.length
+  const book = {
+    id: uid('book'), name,
+    color: String((data && data.color) || '').slice(0, 20) || LEDGER_BOOK_COLORS[idx % LEDGER_BOOK_COLORS.length]
+  }
+  state.ledger.books.push(book)
+  return { ok: true, error: '', book }
+}
+export function renameLedgerBook(state, id, name) {
+  if (!state || !state.ledger) return { ok: false, error: '账本数据不可用' }
+  ensureLedgerBooks(state)
+  const book = state.ledger.books.find((b) => b.id === id)
+  if (!book) return { ok: false, error: '账本不存在' }
+  const n = String(name || '').trim().slice(0, 30)
+  if (!n) return { ok: false, error: '账本名称不能为空' }
+  if (state.ledger.books.some((b) => b.id !== id && b.name === n)) return { ok: false, error: '账本已存在' }
+  book.name = n
+  return { ok: true, error: '' }
+}
+// 删除账本：至少保留一个；默认账本不可删；其余账本下的记录移入默认账本（不丢数据）
+export function deleteLedgerBook(state, id) {
+  if (!state || !state.ledger) return { ok: false, error: '账本数据不可用' }
+  ensureLedgerBooks(state)
+  const books = state.ledger.books
+  const book = books.find((b) => b.id === id)
+  if (!book) return { ok: false, error: '账本不存在' }
+  if (id === LEDGER_DEFAULT_BOOK_ID) return { ok: false, error: '默认账本不可删除' }
+  if (books.length <= 1) return { ok: false, error: '至少保留一个账本' }
+  const target = books.find((b) => b.id === LEDGER_DEFAULT_BOOK_ID) || books.find((b) => b.id !== id)
+  let moved = 0
+  state.ledger.records.forEach((r) => { if (r && r.bookId === id) { r.bookId = target.id; moved++ } })
+  state.ledger.books = books.filter((b) => b.id !== id)
+  if (state.ledger.currentBookId === id) state.ledger.currentBookId = target.id
+  return { ok: true, error: '', moved, targetId: target.id, targetName: target.name }
+}
+export function setCurrentLedgerBook(state, id) {
+  if (!state || !state.ledger) return { ok: false, error: '账本数据不可用' }
+  ensureLedgerBooks(state)
+  if (!state.ledger.books.some((b) => b.id === id)) return { ok: false, error: '账本不存在' }
+  state.ledger.currentBookId = id
+  return { ok: true, error: '' }
+}
 export function addLedgerRecord(state, data) {
   const amount = Number(data.amount)
   if (!isFinite(amount) || amount <= 0) return { ok: false, error: '金额必须大于 0' }
@@ -465,7 +760,9 @@ export function addLedgerRecord(state, data) {
     reimburseStatus: String(data.reimburseStatus || ''),
     reimburseOf: String(data.reimburseOf || ''),
     // 3.0：可关联任务（记账 ↔ 任务），为空表示未关联
-    taskId: data.taskId ? String(data.taskId) : null
+    taskId: data.taskId ? String(data.taskId) : null,
+    // v3.2.0 多账本归属
+    bookId: resolveLedgerBookId(state, data.bookId)
   }
   state.ledger.records.push(rec)
   pushActivity(state, 'wallet', (rec.type === 'income' ? '收入 ' : '支出 ') + rec.amount + ' 元（' + rec.category + '）')
@@ -488,6 +785,7 @@ export function updateLedgerRecord(state, id, data) {
   if (data.subtype !== undefined) rec.subtype = String(data.subtype || '')
   if (data.reimburseStatus !== undefined) rec.reimburseStatus = String(data.reimburseStatus || '')
   if (data.reimburseOf !== undefined) rec.reimburseOf = String(data.reimburseOf || '')
+  if (data.bookId !== undefined) rec.bookId = resolveLedgerBookId(state, data.bookId)
   // 3.0：关联 / 解除关联任务
   if (data.taskId !== undefined) {
     rec.taskId = data.taskId ? String(data.taskId) : null
@@ -508,18 +806,29 @@ export function deleteLedgerRecord(state, id) {
   return true
 }
 export function ensureLedgerCategories(state) {
-  if (!state.ledger.expenseCategories.length) state.ledger.expenseCategories = LEDGER_EXPENSE_PRESET.slice()
-  if (!state.ledger.incomeCategories.length) state.ledger.incomeCategories = LEDGER_INCOME_PRESET.slice()
+  if (!state || !state.ledger) return false
+  let changed = false
+  if (!Array.isArray(state.ledger.expenseCategories) || !state.ledger.expenseCategories.length) {
+    state.ledger.expenseCategories = LEDGER_EXPENSE_PRESET.map((c) => ({ ...c }))
+    changed = true
+  }
+  if (!Array.isArray(state.ledger.incomeCategories) || !state.ledger.incomeCategories.length) {
+    state.ledger.incomeCategories = LEDGER_INCOME_PRESET.map((c) => ({ ...c }))
+    changed = true
+  }
+  return changed
 }
 // 老存档补齐新增的默认分类（只增不减，不覆盖用户自定义分类）
 export function mergeLedgerPresets(state) {
-  ensureLedgerCategories(state)
+  if (!state || !state.ledger) return false
+  let changed = ensureLedgerCategories(state)
   LEDGER_EXPENSE_PRESET.forEach((p) => {
-    if (!state.ledger.expenseCategories.some((c) => c.name === p.name)) state.ledger.expenseCategories.push({ ...p })
+    if (!state.ledger.expenseCategories.some((c) => c && c.name === p.name)) { state.ledger.expenseCategories.push({ ...p }); changed = true }
   })
   LEDGER_INCOME_PRESET.forEach((p) => {
-    if (!state.ledger.incomeCategories.some((c) => c.name === p.name)) state.ledger.incomeCategories.push({ ...p })
+    if (!state.ledger.incomeCategories.some((c) => c && c.name === p.name)) { state.ledger.incomeCategories.push({ ...p }); changed = true }
   })
+  return changed
 }
 
 // ---------- v2.1.0：白板（无限画布便利贴 + 连线） ----------

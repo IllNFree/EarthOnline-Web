@@ -89,7 +89,8 @@ export async function testConnection(cfg) {
 
 // ===== 上传 =====
 export async function pushBackup(cfg, state) {
-  let body = serializeBackup(state)
+  // 同步通道保留完整配置（含 AI / Steam 凭据）以便多端直接使用
+  let body = serializeBackup(state, { includeSecrets: true })
   try {
     const rawSpace = localStorage.getItem(SPACE_STORAGE_KEY)
     if (rawSpace) {
@@ -183,6 +184,12 @@ export function mergeBackup(localState, remoteState) {
   }
   ;['itemCategories', 'collectionCategories'].forEach((k) => {
     if (Array.isArray(remoteState[k])) patch[k] = mergeSimpleList(localState[k], remoteState[k], (x) => x.name)
+  })
+  // v3.2.11 自定义分类（相册 / 媒体库 / 音乐）：字符串数组按并集合并
+  ;['photoAlbums', 'mediaCategories', 'musicCategories'].forEach((k) => {
+    if (Array.isArray(remoteState[k])) {
+      patch[k] = Array.from(new Set([...(localState[k] || []), ...remoteState[k].map((x) => String(x || '').trim()).filter(Boolean)]))
+    }
   })
   // v2.1.0：白板节点 / 连线 / 双向链接（按 id 主键合并，软删除随实体同步）
   ;['whiteboardNodes', 'whiteboardEdges', 'biLinks'].forEach((k) => {

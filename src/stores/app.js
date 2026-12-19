@@ -141,12 +141,14 @@ export const useAppStore = defineStore('app', () => {
         localStorage.setItem('eo_steam_default_off', '1')
       }
     } catch (e) {}
-    ops.ensureLedgerCategories(data)
+    const catsFixed = ops.ensureLedgerCategories(data)
     try {
       if (typeof localStorage !== 'undefined' && !localStorage.getItem('eo_ledger_preset_v2')) {
         ops.mergeLedgerPresets(data)
         localStorage.setItem('eo_ledger_preset_v2', '1')
         saveState(JSON.parse(JSON.stringify(data)))
+      } else if (catsFixed) {
+        persist.persist()
       }
     } catch (e) {}
     ops.purgeExpiredTrash(data)
@@ -236,9 +238,18 @@ export const useAppStore = defineStore('app', () => {
     setBirthDate: wrap(ops.setBirthDate),
     addCategory: wrap(ops.addCategory),
     removeCategory: wrap(ops.removeCategory),
+    addUserCategory: wrap(ops.addUserCategory),
+    renameUserCategory: wrap(ops.renameUserCategory),
+    removeUserCategory: wrap(ops.removeUserCategory),
+    reorderEntities: wrap(ops.reorderEntities),
+    reorderCategories: wrap(ops.reorderCategories),
     addLedgerRecord: wrap(ops.addLedgerRecord),
     updateLedgerRecord: wrap(ops.updateLedgerRecord),
     deleteLedgerRecord: wrap(ops.deleteLedgerRecord),
+    addLedgerBook: wrap(ops.addLedgerBook),
+    renameLedgerBook: wrap(ops.renameLedgerBook),
+    deleteLedgerBook: wrap(ops.deleteLedgerBook),
+    setCurrentLedgerBook: wrap(ops.setCurrentLedgerBook),
     addWhiteboardNode: wrap(ops.addWhiteboardNode),
     updateWhiteboardNode: wrap(ops.updateWhiteboardNode),
     deleteWhiteboardNode: wrap(ops.deleteWhiteboardNode),
@@ -364,6 +375,7 @@ export const useAppStore = defineStore('app', () => {
 
   async function hardReset() {
     await resetAll(); clearSavedSpace(); Object.assign(data, defaultState())
+    ops.ensureLedgerCategories(data)
     try { window.dispatchEvent(new CustomEvent('eo:data-reset')) } catch (e) {}
     ui.showToast('已清空全部数据')
   }

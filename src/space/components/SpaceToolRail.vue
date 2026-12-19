@@ -5,7 +5,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import Icon from '../../components/Icon.vue'
 
-const props = defineProps({ ui: { type: Object, required: true }, currentId: { type: String, default: '' } })
+const props = defineProps({ ui: { type: Object, required: true }, currentId: { type: String, default: '' }, floating: { type: Boolean, default: false } })
 const emit = defineEmits(['tool', 'new-note', 'open-layout', 'tidy', 'media', 'ai'])
 
 const panel = ref(null)
@@ -51,7 +51,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', onDocDown, true))
 </script>
 
 <template>
-  <aside ref="root" class="tool-rail">
+  <aside ref="root" class="tool-rail" :class="{ 'is-floating': floating }">
     <div class="rail-group">
       <button class="rail-btn" :class="{ on: ui.tool === 'select' }" title="选择：单击选中 / 长按拖拽（V）" @click="pick('select')">
         <Icon name="select" :size="19" />
@@ -192,6 +192,12 @@ onUnmounted(() => document.removeEventListener('pointerdown', onDocDown, true))
 .pop-swatch { width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--sp-line, rgba(44,44,44,0.12)); }
 .pop-swatch.on { box-shadow: 0 0 0 2px var(--eo-primary); }
 .pop-note { font-size: 10px; line-height: 1.6; color: var(--sp-ink-3, #9A968E); padding: 4px 8px 2px; }
+/* 竖屏浮动胶囊：自身承载阴影；弹层改为固定居中在胶囊下方，避免靠右的锚点弹层溢出屏幕 */
+.tool-rail.is-floating { box-shadow: 0 18px 40px -24px rgba(0, 0, 0, .38); }
+.tool-rail.is-floating .rail-pop {
+  position: fixed; left: 50%; right: auto; top: 90px; transform: translateX(-50%);
+  width: min(240px, calc(100vw - 24px)); max-height: min(60vh, 420px); overflow-y: auto;
+}
 @media (max-width: 1180px) {
   .rail-btn { width: 30px; height: 30px; }
 }
