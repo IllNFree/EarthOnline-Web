@@ -23,6 +23,98 @@
       if (window.caches) { caches.keys().then(function (ks) { ks.forEach(function (k) { caches.delete(k) }) }).catch(function () {}) }
     }
   </script>
+  <script>
+    // 启动兜底：入口/分块加载失败、版本更新缓存错位或初始化异常时不再永久停在启动屏。
+    // 资源加载失败先自动恢复一次（30 秒内不重复自动刷新，避免循环），仍失败或超时则给出明确提示与「重新加载」入口。
+    (function () {
+      var RK = 'eo_boot_recover_at'
+      var done = false
+      function isSplashAlive() { return !!document.getElementById('eo-splash') }
+      function overlay(host, title, sub) {
+        var box = document.getElementById('eo-boot-fail')
+        if (!box) {
+          box = document.createElement('div')
+          box.id = 'eo-boot-fail'
+          host.appendChild(box)
+        }
+        box.innerHTML = ''
+        var t = document.createElement('div'); t.className = 'eo-bf-title'; t.textContent = title
+        var s = document.createElement('div'); s.className = 'eo-bf-sub'; s.textContent = sub
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'eo-bf-btn'; b.textContent = '重新加载'
+        b.addEventListener('click', hardReload)
+        box.appendChild(t); box.appendChild(s); box.appendChild(b)
+      }
+      function hardReload() {
+        var went = false
+        function go() { if (went) return; went = true; location.reload() }
+        try {
+          var jobs = []
+          if (window.caches && caches.keys) {
+            jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k) })) }))
+          }
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister() })) }))
+          }
+          if (!jobs.length) return go()
+          Promise.all(jobs).then(go, go)
+          setTimeout(go, 1800)
+        } catch (e) { go() }
+      }
+      function show(title, sub, soft) {
+        if (done) return
+        if (!document.body) {
+          document.addEventListener('DOMContentLoaded', function () { show(title, sub, soft) })
+          return
+        }
+        if (!soft) done = true
+        var sp = document.getElementById('eo-splash')
+        if (sp) {
+          sp.classList.add('failed')
+          sp.removeAttribute('aria-hidden')
+          overlay(sp, title, sub)
+        } else {
+          overlay(document.body, title, sub)
+        }
+      }
+      function autoRecover() {
+        var now = Date.now(), last = 0
+        try { last = Number(sessionStorage.getItem(RK)) || 0 } catch (e) {}
+        if (now - last > 30000) {
+          try { sessionStorage.setItem(RK, String(now)) } catch (e) {}
+          location.reload()
+          return true
+        }
+        return false
+      }
+      window.__eoBootFail = function (title, sub) {
+        title = title || '页面加载失败'
+        sub = sub || '可能是网络波动或版本更新，请点击重新加载。本地数据不受影响。'
+        if (!autoRecover()) show(title, sub)
+      }
+      if (location.protocol === 'file:') {
+        document.addEventListener('DOMContentLoaded', function () {
+          show('无法直接打开本地文件', '请访问在线地址 https://illnfree.github.io/EarthOnline-Web/ ，或通过本地预览服务打开。')
+        })
+        return
+      }
+      window.addEventListener('error', function (e) {
+        var t = e && e.target
+        if (!t || !t.tagName) return
+        var tag = String(t.tagName).toUpperCase()
+        if (tag === 'SCRIPT' || (tag === 'LINK' && /stylesheet|modulepreload/.test(String(t.rel || '').toLowerCase()))) {
+          window.__eoBootFail('页面资源加载失败', '可能是网络波动或版本更新，正在尝试恢复…')
+        }
+      }, true)
+      window.addEventListener('vite:preloadError', function () {
+        window.__eoBootFail('页面资源加载失败', '可能是网络波动或版本更新，正在尝试恢复…')
+      })
+      setTimeout(function () {
+        if (isSplashAlive() && !done) {
+          show('加载时间较长', '若一直停在此页，可点击下方按钮重新加载；若网络无法访问资源，请稍后重试。', true)
+        }
+      }, 12000)
+    })()
+  </script>
   <style>
     /* 内联启动屏：消除首访白屏闪烁（Vue 挂载后由 App.vue 移除）。配色对齐 macOS StarLight：微暖灰白 + 暖深灰 */
     #eo-splash {
@@ -40,6 +132,13 @@
     #eo-splash .bar i { display: block; width: 40%; height: 100%; border-radius: 99px; background: #2C2C2C; animation: eo-slide 1.1s ease-in-out infinite; }
     @keyframes eo-pulse { 0%,100% { transform: scale(1) } 50% { transform: scale(1.06) } }
     @keyframes eo-slide { 0% { margin-left: -40% } 100% { margin-left: 100% } }
+    #eo-splash.failed .bar { display: none; }
+    #eo-splash.failed .logo { animation: none; }
+    #eo-splash .fail, #eo-boot-fail { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 28px; text-align: center; max-width: 360px; }
+    #eo-boot-fail { position: fixed; inset: 0; z-index: 1000; justify-content: center; box-sizing: border-box; background: linear-gradient(160deg, #FEFCF8 0%, #F3F0EA 100%); color: #2C2C2C; font-family: system-ui, -apple-system, sans-serif; }
+    .eo-bf-title { font-size: 15px; font-weight: 700; }
+    .eo-bf-sub { font-size: 12px; line-height: 1.6; color: rgba(44,44,44,.66); }
+    .eo-bf-btn { margin-top: 6px; height: 36px; padding: 0 22px; border: 0; border-radius: 12px; background: #2C2C2C; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; }
   </style>
 </head>
 <body>

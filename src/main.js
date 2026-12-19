@@ -29,16 +29,25 @@ store.init().then(() => {
   app.mount('#app')
   // 本地预览不注册 Service Worker（否则旧缓存会盖住新构建）
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
-    const updateSW = registerSW({
-      immediate: true,
-      // 3.0：检测到新版本不再静默 skipWaiting，交给 UpdateBanner 让用户主动刷新，避免打断正在编辑的内容
-      onNeedRefresh() { updateState.needRefresh = true },
-      onOfflineReady() { updateState.offlineReady = true },
-      onRegisteredSW(swUrl, reg) {
-        // 每小时主动检查一次新版本（长驻 PWA / 桌面壳场景不会自动发现更新）
-        if (reg) setInterval(() => { reg.update().catch(() => {}) }, 60 * 60 * 1000)
-      }
-    })
-    updateState.applyUpdate = () => { try { updateSW(true) } catch (e) { location.reload() } }
+    try {
+      const updateSW = registerSW({
+        immediate: true,
+        // 3.0：检测到新版本不再静默 skipWaiting，交给 UpdateBanner 让用户主动刷新，避免打断正在编辑的内容
+        onNeedRefresh() { updateState.needRefresh = true },
+        onOfflineReady() { updateState.offlineReady = true },
+        onRegisteredSW(swUrl, reg) {
+          // 每小时主动检查一次新版本（长驻 PWA / 桌面壳场景不会自动发现更新）
+          if (reg) setInterval(() => { reg.update().catch(() => {}) }, 60 * 60 * 1000)
+        }
+      })
+      updateState.applyUpdate = () => { try { updateSW(true) } catch (e) { location.reload() } }
+    } catch (e) {
+      console.warn('[EO] Service Worker 注册失败（不影响正常使用）：', e && e.message)
+    }
+  }
+}).catch((err) => {
+  console.error('[EO] 启动失败：', err)
+  if (typeof window.__eoBootFail === 'function') {
+    window.__eoBootFail('启动失败', '读取本地数据时出错，请点击重新加载；若仍失败，可在浏览器中清理本站点缓存后重试。本地数据不受影响。')
   }
 })
